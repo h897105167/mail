@@ -673,8 +673,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         !attachments.get_open(),
         "Escape must close a preview while its zoom editor is focused"
     );
-    // High-frequency scroll input updates the final position immediately,
-    // but raster work is deferred and coalesced into one timer callback.
+    // High-frequency scroll input updates the final position immediately.
+    // The first scroll past what is painted paints what it shows, so that no
+    // frame shows it blank, and the raster work of the ones that follow is
+    // deferred and coalesced into one timer callback.
     app.global::<ReaderUi>().set_remote_images_blocked(false);
     app.global::<ReaderUi>().set_text_mode(false);
     let html = format!(
@@ -696,19 +698,25 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let tiles_model = app.global::<ReaderUi>().get_email_tiles();
     let tiles_before = renderer.borrow().tile_count;
     let layouts_before = renderer.borrow().layout_count;
-    for y in [600.0, 1500.0, 3000.0] {
+    let scroll = |y: f32| {
         app.global::<ReaderUi>()
             .invoke_email_scroll(y, height as f32);
+    };
+    scroll(1500.0);
+    let tiles_shown = renderer.borrow().tile_count;
+    assert!(tiles_shown > tiles_before, "the scroll must not show blank");
+    for y in [2200.0, 3000.0, 6000.0] {
+        scroll(y);
     }
     assert_eq!(
         renderer.borrow().tile_count,
-        tiles_before,
-        "input must not rasterize synchronously"
+        tiles_shown,
+        "the input after it must not rasterize synchronously"
     );
     std::thread::sleep(Duration::from_millis(25));
     slint::platform::update_timers_and_animations();
-    assert!(renderer.borrow().tile_count > tiles_before);
-    assert!(renderer.borrow().tile_count <= tiles_before + 5);
+    assert!(renderer.borrow().tile_count > tiles_shown);
+    assert!(renderer.borrow().tile_count <= tiles_shown + 5);
     assert_eq!(renderer.borrow().layout_count, layouts_before);
     assert_eq!(
         app.global::<ReaderUi>().get_email_tiles(),

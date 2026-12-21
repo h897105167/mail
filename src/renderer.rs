@@ -11,9 +11,9 @@ mod layout_block;
 mod regression;
 mod semantics;
 use crate::message_appearance::{AppearanceDocument, EmailAppearance};
-use anyrender::ImageRenderer;
 #[cfg(test)]
 use anyrender::render_to_buffer;
+use anyrender::{ImageRenderer, PaintScene};
 use blitz_dom::{
     BaseDocument, Document, DocumentConfig, Point as DomPoint, UserAgentStylesheet, local_name,
 };
@@ -54,11 +54,21 @@ const INITIAL_WIDTH: u32 = 520;
 const INITIAL_HEIGHT: u32 = 900;
 const MIN_EMAIL_SURFACE_HEIGHT: f32 = 64.0;
 const EMAIL_SURFACE_BOTTOM_PAD: f32 = 12.0;
-/// Email bodies are painted in tiles about this many device pixels tall, the
-/// height WebKit and WebRender use for vertically scrolling content. One tile
-/// of overscan above and below the viewport keeps short scrolls ready to draw.
-const EMAIL_TILE_HEIGHT: f32 = 512.0;
+/// Email bodies are painted in tiles this many device pixels tall. On the CPU
+/// they are as tall as Chromium's software tiles, so the tiles a view cuts
+/// through, and the one kept beyond each of its edges, hold little that isn't
+/// on screen. One tile beyond the edges is what WebKit keeps around a view at
+/// rest. The GPU's tiles are taller, as each is a pass of its own there.
+const CPU_TILE_ROWS: u32 = 256;
+#[cfg(feature = "gpu-renderer")]
+const GPU_TILE_ROWS: u32 = 512;
 const EMAIL_TILE_OVERSCAN: u32 = 1;
+/// How many neighbouring tiles the CPU paints in one pass. Walking the message
+/// costs about as much for one tile as for two.
+const CPU_TILES_PER_PASS: usize = 2;
+/// How long a step of painting may keep a scroll waiting before the rest of
+/// what it brought into view is left for the next step.
+const SCROLL_STEP_BUDGET: Duration = Duration::from_millis(8);
 const MAX_EMAIL_SURFACE_HEIGHT: f32 = 100_000.0;
 const LIMITED_SURFACE: &str =
     "Large message surface limited. Reader or plain text view contains the complete text.";
@@ -176,6 +186,20 @@ pub struct RenderedEmail {
     pub links: Vec<EmailLink>,
 }
 
+#[cfg(test)]
+impl RenderedEmail {
+    /// Its tiles as one picture, for tests that look at what is painted where.
+    fn picture(&self) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+        let bytes: Vec<u8> = self
+            .tiles
+            .iter()
+            .flat_map(|tile| tile.image.to_rgba8().unwrap().as_bytes().to_vec())
+            .collect();
+        let height = bytes.len() as u32 / 4 / self.width;
+        slint::SharedPixelBuffer::clone_from_slice(&bytes, self.width, height)
+    }
+}
+
 /// What every message a window shows can share: Vello's GPU pipeline on
 /// Slint's device, the CPU painter with its prepared glyphs and converted
 /// images, and whether the window is suspended or the system is short of
@@ -215,6 +239,20 @@ impl PaintBackend {
     }
 }
 
+/// How much of what is missing one call paints on the CPU.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PaintExtent {
+    /// The tiles in view and the ones around them.
+    Everything,
+    /// The tiles in view, for a message that has just opened or changed.
+    /// `needs_margin` tells whether there are more to paint around them.
+    InView,
+    /// A little, for a scroll: the tiles in view, for as long as
+    /// `SCROLL_STEP_BUDGET` lasts, or once they are all there the next one
+    /// around them. The pixels painted before stay usable meanwhile.
+    ScrollStep,
+}
+
 pub struct GpuEmailRenderer {
     backend: Rc<RefCell<PaintBackend>>,
     /// The backend's `device_generation` when `tiles` were painted.
@@ -224,7 +262,6 @@ pub struct GpuEmailRenderer {
     dirty: bool,
     paint_dirty: bool,
     painted_marks: PaintedMarks,
-    tile_work_limit: usize,
     pub preparation_viewport: (u32, u32, f32),
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
@@ -271,12 +308,18 @@ pub struct GpuEmailRenderer {
     pub(crate) find_query: String,
     pub(crate) find_revision: u64,
 
+    /// Tiles in view are missing, or tiles out of reach are still held.
     region_dirty: bool,
+    /// Tiles around the ones in view are missing.
+    margin_dirty: bool,
+    /// Paints the tiles around the view once the reader has been at rest.
+    pub(crate) margin_timer: slint::Timer,
     content_height: f32,
+    /// The part of the message in view, in document pixels.
     visible_scroll_y: f32,
     visible_height: f32,
     tiles: BTreeMap<u32, RenderedEmailTile>,
-    /// Height of `tiles` in document pixels; see `email_tile_height`.
+    /// Height of `tiles` in document pixels, a whole number of device pixels.
     tile_height: f32,
     pointer_down: bool,
     last_pointer_down: Option<(Instant, f32, f32)>,
@@ -306,7 +349,6 @@ impl GpuEmailRenderer {
             dirty: false,
             paint_dirty: false,
             painted_marks: PaintedMarks::default(),
-            tile_work_limit: usize::MAX,
             preparation_viewport: (INITIAL_WIDTH, INITIAL_HEIGHT, 1.0),
             appearance: EmailAppearance::default(),
             loaded_key: None,
@@ -338,11 +380,13 @@ impl GpuEmailRenderer {
             find_query: String::new(),
             find_revision: 0,
             region_dirty: false,
+            margin_dirty: false,
+            margin_timer: slint::Timer::default(),
             content_height: MIN_EMAIL_SURFACE_HEIGHT,
             visible_scroll_y: 0.0,
             visible_height: INITIAL_HEIGHT as f32,
             tiles: BTreeMap::new(),
-            tile_height: EMAIL_TILE_HEIGHT,
+            tile_height: CPU_TILE_ROWS as f32,
             pointer_down: false,
             last_pointer_down: None,
             resource_runtime: None,
@@ -653,6 +697,8 @@ impl GpuEmailRenderer {
         self.last_size = None;
         self.dirty = false;
         self.region_dirty = false;
+        self.margin_dirty = false;
+        self.margin_timer.stop();
         self.tiles.clear();
         self.pointer_down = false;
         self.press_link = None;
@@ -739,13 +785,7 @@ impl GpuEmailRenderer {
                 backend.scene = vello::Scene::new();
             }
         }
-        let visible = desired_tile_range(
-            self.visible_scroll_y,
-            self.visible_height,
-            self.content_height,
-            self.tile_height,
-            0,
-        );
+        let visible = self.tile_range(0);
         let before = self.tiles.len();
         self.tiles.retain(|index, _| visible.contains(index));
         if let Some(email) = self.email.as_mut() {
@@ -788,44 +828,44 @@ impl GpuEmailRenderer {
         }
     }
 
-    /// Update the Slint scroll window. Rendering is requested only when the
-    /// viewport crosses into a tile that is not already in the bounded cache.
-    pub fn set_visible_region(&mut self, scroll_y: f32, viewport_height: f32) -> bool {
-        let scroll_y = (scroll_y / self.zoom).max(0.0);
-        let viewport_height = (viewport_height / self.zoom).max(1.0);
-        self.visible_scroll_y = scroll_y;
-        self.visible_height = viewport_height;
+    /// Say which part of the message shows: `height` logical pixels from
+    /// `top`, counted from where its body starts. `top` is negative while the
+    /// view starts above the body, as over the message's heading. Returns
+    /// whether tiles in view or around it are missing, or some are held that
+    /// neither needs any more.
+    pub fn set_visible_region(&mut self, top: f32, height: f32) -> bool {
+        let bottom = (top + height) / self.zoom;
+        self.visible_scroll_y = (top / self.zoom).max(0.0);
+        self.visible_height = (bottom - self.visible_scroll_y).max(1.0);
         self.update_image_priorities();
+        if self.email.is_none() {
+            return false;
+        }
 
-        let desired = desired_tile_range(
-            scroll_y,
-            viewport_height,
+        let (in_view, wanted) = (self.tile_range(0), self.tile_range(self.overscan()));
+        let missing = |index: u32| !self.tiles.contains_key(&index);
+        self.margin_dirty |= wanted.clone().any(missing);
+        self.region_dirty |=
+            in_view.into_iter().any(missing) || self.tiles.keys().any(|i| !wanted.contains(i));
+        self.region_dirty || self.margin_dirty
+    }
+
+    /// The tiles in view, and as many as `overscan` beyond each edge of it.
+    fn tile_range(&self, overscan: u32) -> std::ops::RangeInclusive<u32> {
+        desired_tile_range(
+            self.visible_scroll_y,
+            self.visible_height,
             self.content_height,
             self.tile_height,
-            self.overscan(),
-        );
-        let missing = desired
-            .clone()
-            .any(|index| !self.tiles.contains_key(&index));
-        let stale = self
-            .tiles
-            .keys()
-            .any(|index| !desired.clone().any(|wanted| wanted == *index));
-        self.region_dirty |= self.email.is_some() && (missing || stale);
-        self.region_dirty
+            overscan,
+        )
     }
 
     fn update_image_priorities(&mut self) {
         let Some(email) = self.email.as_ref() else {
             return;
         };
-        let range = desired_tile_range(
-            self.visible_scroll_y,
-            self.visible_height,
-            self.content_height,
-            self.tile_height,
-            self.overscan(),
-        );
+        let range = self.tile_range(self.overscan());
         let window = (
             email.document.id(),
             self.metadata_revision,
@@ -1009,6 +1049,20 @@ impl GpuEmailRenderer {
             && (self.dirty || self.paint_dirty || self.region_dirty || device_lost)
     }
 
+    /// Whether the tiles around the view are still to be painted, which can
+    /// wait, unlike what `needs_repaint` is about.
+    pub fn needs_margin(&self) -> bool {
+        !self.backend.borrow().suspended && self.margin_dirty
+    }
+
+    /// Whether part of the view has no tile, and would show blank.
+    pub fn shows_blank(&self) -> bool {
+        self.email.is_some()
+            && self
+                .tile_range(0)
+                .any(|index| !self.tiles.contains_key(&index))
+    }
+
     /// Configure automatic fitting for either renderer.
     pub fn set_auto_fit(&mut self, enabled: bool) {
         self.auto_fit = enabled;
@@ -1054,7 +1108,11 @@ impl GpuEmailRenderer {
         // stylesheet above. Keep this lower bound only for genuinely authored
         // fixed-width designs, so those layouts cannot make the body illegible.
         // Any residual overflow from a fixed design remains reachable.
-        self.zoom = ((width.max(1) as f32) / natural.max(1.0)).clamp(MIN_EMAIL_ZOOM, 1.0);
+        let zoom = ((width.max(1) as f32) / natural.max(1.0)).clamp(MIN_EMAIL_ZOOM, 1.0);
+        // The view stays as large, so it shows more of a message zoomed out.
+        self.visible_scroll_y *= self.zoom / zoom;
+        self.visible_height *= self.zoom / zoom;
+        self.zoom = zoom;
         self.fit_viewport = Some((width, height));
         self.last_size = None;
         self.dirty = true;
@@ -1148,11 +1206,24 @@ impl GpuEmailRenderer {
         None
     }
 
+    /// Paint the tiles in view and the ones around it.
     pub fn render_cpu_if_needed(
         &mut self,
         width: u32,
         height: u32,
         scale: f32,
+    ) -> Result<Option<RenderedEmail>, String> {
+        self.render_cpu(width, height, scale, PaintExtent::Everything)
+    }
+
+    /// Lay the message out if it needs that, and paint what is missing of it as
+    /// far as `extent`. Returns the frame when it changed.
+    pub(crate) fn render_cpu(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale: f32,
+        extent: PaintExtent,
     ) -> Result<Option<RenderedEmail>, String> {
         if self.backend.borrow().suspended {
             return Ok(None);
@@ -1165,7 +1236,7 @@ impl GpuEmailRenderer {
             let size = cpu_layout_size(width, height, scale, self.zoom);
             let measured = self.follow_height(size, (width, height));
             self.fit_to_viewport(width, height);
-            self.render_cpu_inner(width, height, scale, measured)
+            self.render_cpu_inner(width, height, scale, measured, extent)
         })) {
             Ok(result) => result,
             Err(_) => {
@@ -1201,26 +1272,13 @@ impl GpuEmailRenderer {
         result
     }
 
-    /// Yield between new tiles during interactive scrolling. Existing pixels
-    /// remain usable and visible tiles are always rendered before overscan.
-    pub fn render_cpu_scroll_step(
-        &mut self,
-        width: u32,
-        height: u32,
-        scale: f32,
-    ) -> Result<Option<RenderedEmail>, String> {
-        self.tile_work_limit = 1;
-        let result = self.render_cpu_if_needed(width, height, scale);
-        self.tile_work_limit = usize::MAX;
-        result
-    }
-
     fn render_cpu_inner(
         &mut self,
         logical_width: u32,
         logical_height: u32,
         scale_factor: f32,
         measured: Option<(u32, u32, u32, u32, u32)>,
+        extent: PaintExtent,
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let _runtime = self
@@ -1243,17 +1301,19 @@ impl GpuEmailRenderer {
         let size = cpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
         let scale_factor = f32::from_bits(size.2);
         let logical_width = f32::from_bits(size.3) as u32;
-        let logical_height = f32::from_bits(size.4) as u32;
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
             &mut self.region_dirty,
-            email_tile_height(scale_factor),
+            CPU_TILE_ROWS as f32 / scale_factor,
         );
         let needs_layout = self.dirty || self.last_size != Some(size);
-        if !needs_layout && !self.paint_dirty && !self.region_dirty {
+        let margin = self.margin_dirty && extent != PaintExtent::InView;
+        if !needs_layout && !self.paint_dirty && !self.region_dirty && !margin {
             return Ok(None);
         }
+
+        let held = self.tiles.len();
 
         // On the live CPU path, keep selection out of the rasterized tiles so
         // the Slint overlay is the single source of selection highlights.
@@ -1300,47 +1360,63 @@ impl GpuEmailRenderer {
 
         let canvas_width = (self.layout_width / self.zoom).max(logical_width as f32);
         let physical_width = (canvas_width * scale_factor).ceil() as u32;
-        let wanted = desired_tile_range(
-            self.visible_scroll_y,
-            self.visible_height.min(logical_height.max(1) as f32),
-            self.content_height,
-            self.tile_height,
-            overscan,
-        );
-        self.tiles
-            .retain(|index, _| wanted.clone().any(|wanted| wanted == *index));
-        let mut ordered: Vec<_> = wanted.clone().collect();
-        let top = self.visible_scroll_y;
-        let bottom = top + self.visible_height.min(logical_height as f32);
-        let tile_height = self.tile_height;
-        ordered.sort_by_key(|index| {
-            let y = *index as f32 * tile_height;
-            (y + tile_height <= top || y >= bottom, *index)
-        });
-        let mut rendered = 0;
+        let physical_height = (self.content_height * scale_factor).ceil().max(1.0) as u32;
+        let range = |overscan| {
+            desired_tile_range(
+                self.visible_scroll_y,
+                self.visible_height,
+                self.content_height,
+                self.tile_height,
+                overscan,
+            )
+        };
+        let (in_view, wanted) = (range(0), range(overscan));
+        self.tiles.retain(|index, _| wanted.contains(index));
+        // The view lets go of dropped tiles even when nothing takes their place.
+        let dropped = self.region_dirty || self.tiles.len() != held;
+        let missing = |tiles: &BTreeMap<u32, RenderedEmailTile>,
+                       range: std::ops::RangeInclusive<u32>| {
+            range
+                .filter(|index| !tiles.contains_key(index))
+                .collect::<Vec<_>>()
+        };
+        let queue = match extent {
+            PaintExtent::Everything => missing(&self.tiles, wanted.clone()),
+            PaintExtent::InView | PaintExtent::ScrollStep => {
+                let mut queue = missing(&self.tiles, in_view.clone());
+                if queue.is_empty() && extent == PaintExtent::ScrollStep {
+                    queue = missing(&self.tiles, wanted.clone());
+                    queue.truncate(1);
+                }
+                queue
+            }
+        };
+        let started = Instant::now();
+        let mut painted = 0;
         let mut backend = self.backend.borrow_mut();
         let backend = &mut *backend;
-        for index in ordered {
-            if self.tiles.contains_key(&index) {
-                continue;
-            }
-            if rendered >= self.tile_work_limit {
+        for pass in queue
+            .chunk_by(|index, next| index + 1 == *next)
+            .flat_map(|run| run.chunks(CPU_TILES_PER_PASS))
+        {
+            if extent == PaintExtent::ScrollStep
+                && painted > 0
+                && started.elapsed() >= SCROLL_STEP_BUDGET
+            {
                 break;
             }
-            let tile = render_cpu_tile_cached(
+            self.tiles.extend(render_cpu_pass(
                 &mut backend.cpu_painter,
                 &mut backend.cpu_size,
                 email,
-                canvas_width,
-                self.content_height,
-                index,
+                (canvas_width, physical_width),
+                physical_height,
+                pass[0]..=pass[pass.len() - 1],
                 scale_factor,
-                self.tile_height,
-            )?;
-            self.tile_count += 1;
-            rendered += 1;
-            self.tiles.insert(index, tile);
+            )?);
+            painted += pass.len();
         }
+        self.tile_count += painted as u64;
 
         self.last_size = Some(size);
         self.dirty = false;
@@ -1349,14 +1425,15 @@ impl GpuEmailRenderer {
         if let Some(((a, ai), (f, fi))) = suspended_selection {
             email.document.set_text_selection(a, ai, f, fi);
         }
-        self.region_dirty = wanted.clone().any(|index| !self.tiles.contains_key(&index));
-        if self.overlay_selection && !needs_layout && rendered == 0 {
+        self.region_dirty = !missing(&self.tiles, in_view).is_empty();
+        self.margin_dirty = !missing(&self.tiles, wanted).is_empty();
+        if self.overlay_selection && !needs_layout && painted == 0 && !dropped {
             return Ok(None);
         }
         Ok(Some(RenderedEmail {
             tiles: self.tiles.values().cloned().collect(),
             width: physical_width,
-            height: (self.content_height * scale_factor).ceil().max(1.0) as u32,
+            height: physical_height,
             links: email.links.clone(),
         }))
     }
@@ -1431,12 +1508,11 @@ impl GpuEmailRenderer {
         let size = gpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
         let scale_factor = f32::from_bits(size.2);
         let logical_width = f32::from_bits(size.3);
-        let logical_height = f32::from_bits(size.4);
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
             &mut self.region_dirty,
-            email_tile_height(scale_factor),
+            GPU_TILE_ROWS as f32 / scale_factor,
         );
 
         drain_email_updates(
@@ -1449,7 +1525,7 @@ impl GpuEmailRenderer {
             self.tile_height,
         );
         let needs_layout = self.dirty || self.last_size != Some(size);
-        if !needs_layout && !self.paint_dirty && !self.region_dirty {
+        if !needs_layout && !self.paint_dirty && !self.region_dirty && !self.margin_dirty {
             return Ok(None);
         }
         let _runtime = self
@@ -1481,30 +1557,28 @@ impl GpuEmailRenderer {
             self.tiles.clear();
         }
 
-        let logical_width = (self.layout_width / self.zoom).max(logical_width);
-        let physical_width = (logical_width * scale_factor).ceil() as u32;
+        let canvas_width = (self.layout_width / self.zoom).max(logical_width);
+        let physical_width = (canvas_width * scale_factor).ceil() as u32;
+        let physical_height = (self.content_height * scale_factor).ceil().max(1.0) as u32;
 
         let wanted = desired_tile_range(
             self.visible_scroll_y,
-            self.visible_height.min(logical_height),
+            self.visible_height,
             self.content_height,
             self.tile_height,
             overscan,
         );
-        self.tiles
-            .retain(|index, _| wanted.clone().any(|wanted| wanted == *index));
+        self.tiles.retain(|index, _| wanted.contains(index));
         let mut backend = self.backend.borrow_mut();
         let backend = &mut *backend;
         for index in wanted {
             if self.tiles.contains_key(&index) {
                 continue;
             }
-            let logical_y = index as f32 * self.tile_height;
-            let logical_tile_height =
-                (self.content_height - logical_y).clamp(1.0, self.tile_height);
-            let physical_tile_height = (logical_tile_height * scale_factor).ceil() as u32;
+            let top = index * GPU_TILE_ROWS;
+            let rows = physical_height.saturating_sub(top).clamp(1, GPU_TILE_ROWS);
             let limit = device.limits().max_texture_dimension_2d;
-            if physical_width > limit || physical_tile_height > limit {
+            if physical_width > limit || rows > limit {
                 return Err(
                     "Email surface exceeds GPU limits. Use reader or plain text view.".into(),
                 );
@@ -1513,7 +1587,7 @@ impl GpuEmailRenderer {
                 label: Some("flectar-mail-email-tile"),
                 size: wgpu::Extent3d {
                     width: physical_width,
-                    height: physical_tile_height,
+                    height: rows,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -1529,7 +1603,7 @@ impl GpuEmailRenderer {
 
             email.document.set_viewport_scroll(DomPoint {
                 x: 0.0,
-                y: logical_y as f64,
+                y: f64::from(top) / f64::from(scale_factor),
             });
             let scene_start = render_timings_enabled().then(Instant::now);
             let mut painter = VelloScenePainter::new(&mut backend.scene);
@@ -1538,7 +1612,7 @@ impl GpuEmailRenderer {
                 &mut email.document,
                 scale_factor as f64,
                 physical_width,
-                physical_tile_height,
+                rows,
                 0,
                 0,
                 &email.paint_cache,
@@ -1559,7 +1633,7 @@ impl GpuEmailRenderer {
                     &vello::RenderParams {
                         base_color: email.appearance.colors.canvas(),
                         width: physical_width,
-                        height: physical_tile_height,
+                        height: rows,
                         antialiasing_method: vello::AaConfig::Area,
                     },
                 );
@@ -1577,13 +1651,14 @@ impl GpuEmailRenderer {
             }
             let image = slint::Image::try_from(texture)
                 .map_err(|error| format!("could not import email tile into Slint: {error}"))?;
+            let to_width = scale_factor * canvas_width;
             self.tile_count += 1;
             self.tiles.insert(
                 index,
                 RenderedEmailTile {
                     image,
-                    y: logical_y / logical_width,
-                    height: logical_tile_height / logical_width,
+                    y: top as f32 / to_width,
+                    height: rows as f32 / to_width,
                 },
             );
         }
@@ -1592,11 +1667,12 @@ impl GpuEmailRenderer {
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
         self.region_dirty = false;
+        self.margin_dirty = false;
 
         Ok(Some(RenderedEmail {
             tiles: self.tiles.values().cloned().collect(),
             width: physical_width,
-            height: (self.content_height * scale_factor).ceil().max(1.0) as u32,
+            height: physical_height,
             links: email.links.clone(),
         }))
     }
@@ -1647,17 +1723,19 @@ pub fn render_prepared_cpu(
     email.links = collect_email_links(&email.document, logical_width.max(1) as f32);
     let rendered_height = content_surface_height(&email.document);
     let rendered_physical_height = (rendered_height * scale_factor).ceil().max(1.0) as u32;
-    let tile_height = email_tile_height(scale_factor);
-    let last_tile = ((rendered_height / tile_height).ceil() as u32).saturating_sub(1);
-    let mut tiles = Vec::with_capacity(last_tile as usize + 1);
-    for index in 0..=last_tile {
-        tiles.push(render_cpu_tile(
+    let mut tiles = Vec::new();
+    for first in (0..rendered_physical_height.div_ceil(CPU_TILE_ROWS)).step_by(CPU_TILES_PER_PASS) {
+        let last = first + CPU_TILES_PER_PASS as u32 - 1;
+        let pass = render_cpu_pass(
+            &mut None,
+            &mut (0, 0),
             email,
-            logical_width.max(1) as f32,
-            rendered_height,
-            index,
+            (logical_width.max(1) as f32, physical_width),
+            rendered_physical_height,
+            first..=last,
             scale_factor,
-        )?);
+        )?;
+        tiles.extend(pass.into_iter().map(|(_, tile)| tile));
     }
 
     Ok(RenderedEmail {
@@ -1668,82 +1746,65 @@ pub fn render_prepared_cpu(
     })
 }
 
-#[cfg(test)]
-fn render_cpu_tile(
-    email: &mut PreparedEmail,
-    logical_width: f32,
-    content_height: f32,
-    index: u32,
-    scale_factor: f32,
-) -> Result<RenderedEmailTile, String> {
-    render_cpu_tile_cached(
-        &mut None,
-        &mut (0, 0),
-        email,
-        logical_width,
-        content_height,
-        index,
-        scale_factor,
-        email_tile_height(scale_factor),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_cpu_tile_cached(
+/// Paint neighbouring tiles of a message in one pass. `width` is its surface's
+/// width in document and in device pixels, and `height` the surface's height in
+/// device pixels.
+fn render_cpu_pass(
     painter: &mut Option<VelloCpuImageRenderer>,
     size: &mut (u32, u32),
     email: &mut PreparedEmail,
-    logical_width: f32,
-    content_height: f32,
-    index: u32,
+    (logical_width, width): (f32, u32),
+    height: u32,
+    tiles: std::ops::RangeInclusive<u32>,
     scale_factor: f32,
-    tile_height: f32,
-) -> Result<RenderedEmailTile, String> {
-    let logical_y = index as f32 * tile_height;
-    let logical_tile_height = (content_height - logical_y).clamp(1.0, tile_height);
-    let physical_width = (logical_width * scale_factor).ceil().max(1.0) as u32;
-    let physical_tile_height = (logical_tile_height * scale_factor).ceil().max(1.0) as u32;
-    if physical_width > 16384 || physical_tile_height > 8192 {
+) -> Result<Vec<(u32, RenderedEmailTile)>, String> {
+    let top = tiles.start() * CPU_TILE_ROWS;
+    let rows = height
+        .min((tiles.end() + 1) * CPU_TILE_ROWS)
+        .saturating_sub(top)
+        .max(1);
+    if width > 16384 || rows > 8192 {
         return Err("Email surface exceeds rendering limits".into());
     }
-    let mut rgba = vec![0; physical_width as usize * physical_tile_height as usize * 4];
+    let mut rgba = vec![0; width as usize * rows as usize * 4];
     if painter.is_none() {
         *painter = Some(VelloCpuImageRenderer::with_image_cache_config(
-            physical_width,
-            physical_tile_height,
+            width,
+            rows,
             ImageCacheConfig {
                 max_bytes: 8 * 1024 * 1024,
                 max_age: 8,
                 prune_interval: 1,
             },
         ));
-        *size = (physical_width, physical_tile_height);
-    } else if *size != (physical_width, physical_tile_height) {
+        *size = (width, rows);
+    } else if *size != (width, rows) {
         // Resizing preserves prepared glyphs and converted images. Replacing
         // the renderer threw both away for the final, shorter tile.
-        painter
-            .as_mut()
-            .unwrap()
-            .resize(physical_width, physical_tile_height);
-        *size = (physical_width, physical_tile_height);
+        painter.as_mut().unwrap().resize(width, rows);
+        *size = (width, rows);
     }
     let renderer = painter.as_mut().unwrap();
     renderer.reset();
     let start = render_timings_enabled().then(Instant::now);
     let mut scene_time = Duration::ZERO;
 
+    // Tiles start on whole device pixels, so the message is painted the same
+    // whichever tiles share a pass.
     email.document.set_viewport_scroll(DomPoint {
         x: 0.0,
-        y: logical_y as f64,
+        y: f64::from(top) / f64::from(scale_factor),
     });
     renderer.render(
         |scene| {
+            let mut scene = cpu_scene::CpuScene(scene);
+            paint_canvas(&mut scene, email.appearance.colors.canvas(), width, rows);
             paint_scene_cached(
-                &mut cpu_scene::CpuScene(scene),
+                &mut scene,
                 &mut email.document,
                 scale_factor as f64,
-                physical_width,
-                physical_tile_height,
+                width,
+                rows,
                 0,
                 0,
                 &email.paint_cache,
@@ -1757,26 +1818,32 @@ fn render_cpu_tile_cached(
     email.document.set_viewport_scroll(DomPoint::ZERO);
     let rendered = start.map(|start| start.elapsed());
 
-    let pixels = flatten_over_canvas(
-        &rgba,
-        physical_width,
-        physical_tile_height,
-        email.appearance.colors.canvas(),
-    );
-    drop(rgba);
+    let stride = width as usize * 4;
+    let mut painted = Vec::with_capacity(CPU_TILES_PER_PASS);
+    for (index, rgba) in tiles
+        .clone()
+        .zip(rgba.chunks(stride * CPU_TILE_ROWS as usize))
+    {
+        let rows = (rgba.len() / stride) as u32;
+        let to_width = scale_factor * logical_width;
+        painted.push((
+            index,
+            RenderedEmailTile {
+                image: slint::Image::from_rgb8(opaque_pixels(rgba, width, rows)),
+                y: (index * CPU_TILE_ROWS) as f32 / to_width,
+                height: rows as f32 / to_width,
+            },
+        ));
+    }
     if let (Some(start), Some(rendered)) = (start, rendered) {
         eprintln!(
-            "email tile {index}: scene+encode={:.2}ms raster+cache={:.2}ms composite={:.2}ms",
+            "email tiles {tiles:?}: scene+encode={:.2}ms raster+cache={:.2}ms copy={:.2}ms",
             scene_time.as_secs_f64() * 1000.0,
             rendered.saturating_sub(scene_time).as_secs_f64() * 1000.0,
             start.elapsed().saturating_sub(rendered).as_secs_f64() * 1000.0
         );
     }
-    Ok(RenderedEmailTile {
-        image: slint::Image::from_rgb8(pixels),
-        y: logical_y / logical_width,
-        height: logical_tile_height / logical_width,
-    })
+    Ok(painted)
 }
 
 /// What the tiles show of the selection and of highlighted text, so that a
@@ -1950,18 +2017,6 @@ fn drain_email_updates(
         *region_dirty |= before != tiles.len();
     }
     updates.changed
-}
-
-/// Tile height in document pixels for a device scale (display scale times
-/// zoom). Halving it on dense displays keeps each tile, and so the overscan,
-/// near `EMAIL_TILE_HEIGHT` device pixels instead of growing with the scale.
-/// Whole logical heights keep tile edges on the same pixels as before.
-fn email_tile_height(scale: f32) -> f32 {
-    let mut height = EMAIL_TILE_HEIGHT;
-    while height * scale > EMAIL_TILE_HEIGHT * 1.5 && height > 64.0 {
-        height /= 2.0;
-    }
-    height
 }
 
 /// Tiles cut at another height no longer line up with the tile grid.
@@ -2218,25 +2273,34 @@ fn content_bottom(document: &HtmlDocument) -> f32 {
     content_bottom
 }
 
-/// Blitz may leave pixels beyond the document's own painted boxes
-/// transparent, while every tile represents an opaque browser canvas. Flatten
-/// the painter's premultiplied RGBA over the canvas colour into RGB: an opaque
-/// tile needs no alpha byte, a quarter of its memory. Slint draws RGB images
-/// as they are, and keeps its own opaque decoded images in this format.
-fn flatten_over_canvas(
+/// Fill a tile with the colour of the message's canvas. Blitz leaves what the
+/// message's own boxes don't cover unpainted, while a tile shows an opaque
+/// browser canvas.
+fn paint_canvas(
+    scene: &mut impl PaintScene,
+    canvas: blitz_dom::util::Color,
+    width: u32,
+    height: u32,
+) {
+    scene.fill(
+        peniko::Fill::NonZero,
+        kurbo::Affine::IDENTITY,
+        canvas.with_alpha(1.0),
+        None,
+        &kurbo::Rect::new(0.0, 0.0, width.into(), height.into()),
+    );
+}
+
+/// Painted pixels without their alpha, which is opaque over `paint_canvas`: a
+/// quarter of a tile's memory. Slint draws RGB images as they are, and keeps
+/// its own opaque decoded images in this format.
+fn opaque_pixels(
     rgba: &[u8],
     width: u32,
     height: u32,
-    background: blitz_dom::util::Color,
 ) -> slint::SharedPixelBuffer<slint::Rgb8Pixel> {
-    let [r, g, b, _] = background.components;
-    let canvas = [r, g, b].map(|channel| (channel * 255.0).round() as u16);
     let mut rgb = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
-    for (out, pixel) in rgb.make_mut_slice().iter_mut().zip(rgba.as_chunks::<4>().0) {
-        let inverse = 255 - u16::from(pixel[3]);
-        let [r, g, b] = [0, 1, 2].map(|channel| {
-            (u16::from(pixel[channel]) + (canvas[channel] * inverse + 127) / 255).min(255) as u8
-        });
+    for (out, &[r, g, b, _]) in rgb.make_mut_slice().iter_mut().zip(rgba.as_chunks::<4>().0) {
         *out = slint::Rgb8Pixel { r, g, b };
     }
     rgb
@@ -2821,8 +2885,8 @@ fn painted_point(document: &HtmlDocument, mut id: NodeId, mut x: f32, mut y: f32
 #[cfg(test)]
 mod tests {
     use super::{
-        GpuEmailRenderer, InputModifiers, VelloCpuImageRenderer, flatten_over_canvas, paint_scene,
-        prepare_email_html, render_prepared_cpu, render_to_buffer,
+        GpuEmailRenderer, InputModifiers, VelloCpuImageRenderer, paint_scene, prepare_email_html,
+        render_prepared_cpu, render_to_buffer,
     };
     use crate::mail::fixtures;
 
@@ -3055,13 +3119,22 @@ mod tests {
     }
 
     #[test]
-    fn software_canvas_is_flattened_over_opaque_white() {
-        let rgba = [0, 0, 0, 0, 200, 100, 50, 128];
-        let rgb = flatten_over_canvas(&rgba, 2, 1, blitz_dom::util::Color::WHITE);
-        let [blank, blended] = [rgb.as_slice()[0], rgb.as_slice()[1]];
+    fn a_message_is_painted_over_an_opaque_white_canvas() {
+        let mut email = prepare_email_html(
+            "<body style='margin:0'><div style='width:50px;height:50px;background:rgba(200,100,50,0.5)'></div></body>",
+        )
+        .unwrap();
+        let picture = render_prepared_cpu(&mut email, 100, 100, 1.0)
+            .unwrap()
+            .picture();
+        let at = |x: usize, y: usize| picture.as_slice()[y * 100 + x];
 
-        assert_eq!(blank, slint::Rgb8Pixel::new(255, 255, 255));
-        assert!(blended.r > 200 && blended.g > 100 && blended.b > 50);
+        assert_eq!(at(75, 25), slint::Rgba8Pixel::new(255, 255, 255, 255));
+        let blended = at(25, 25);
+        for (actual, expected) in [(blended.r, 228), (blended.g, 178), (blended.b, 153)] {
+            assert!(actual.abs_diff(expected) <= 1, "painted {blended:?}");
+        }
+        assert_eq!(blended.a, 255);
     }
 
     #[test]
@@ -3086,7 +3159,7 @@ mod tests {
         let long_frame =
             render_prepared_cpu(&mut long, 520, 900, 1.0).expect("long email should render");
         assert_eq!(long_frame.height, 1812);
-        assert_eq!(long_frame.tiles.len(), 4);
+        assert_eq!(long_frame.tiles.len(), 8);
     }
 
     #[test]
@@ -3151,7 +3224,7 @@ mod tests {
             .render_cpu_if_needed(520, 400, 1.0)
             .expect("scrolled tiles should render")
             .expect("scrolled frame should exist");
-        assert!(renderer.tiles.len() <= 4);
+        assert!(renderer.tiles.len() <= 5);
         assert!(!renderer.tiles.contains_key(&0));
     }
 
