@@ -1470,11 +1470,13 @@ export component MailReadingPane inherits FocusScope {
             root.report-email-scroll();
         }
     }
+    // `changed` misses the place and the size a new pane starts with.
+    init => { root.viewport-pending = true; }
     changed email-viewport-width => { root.viewport-pending = true; }
     changed email-viewport-height => { root.viewport-pending = true; }
     Timer { interval: 50ms; running: root.viewport-pending; triggered => {
         root.viewport-pending = false;
-        if EmailReader.available { EmailReader.command("viewport"); }
+        if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
     } }
     Timer {
         interval: 16ms;
@@ -2249,6 +2251,9 @@ export component MailReadingPane inherits FocusScope {
                                                 property <length> region-height: max(0px, self.region-end - self.region-start);
                                                 changed region-start => { OpenMessages.region(row.index, self.region-start, self.region-height); }
                                                 changed region-height => { OpenMessages.region(row.index, self.region-start, self.region-height); }
+                                                // `changed` misses the part a new pane starts with.
+                                                property <bool> settled: row.open && !root.viewport-pending;
+                                                changed settled => { OpenMessages.region(row.index, self.region-start, self.region-height); }
 
                                                 // A plain rectangle the size of the body clips it,
                                                 // since a rounded clip is drawn through an offscreen
