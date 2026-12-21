@@ -418,7 +418,7 @@ pub(super) fn apply_email(
         renderer.set_visible_region(-scroll, ui.get_email_viewport_height());
         let (width, height) = email_viewport_size(host);
         let rendered =
-            match renderer.render_cpu_if_needed(width, height, host.window().scale_factor()) {
+            match renderer.render_cpu(width, height, scale, renderer::PaintExtent::InView) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => return Ok(()),
                 Err(error) => {
@@ -438,6 +438,7 @@ pub(super) fn apply_email(
         ui.set_selected_plain_text(plain_text.into());
         update_email_selection(host, email_renderer);
         apply_cpu_frame(host, rendered);
+        paint_margin_later(host, email_renderer);
         return Ok(());
     }
 

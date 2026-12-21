@@ -1,6 +1,6 @@
 //! One document input route for links, selection and reader controls.
 use super::*;
-use crate::renderer::InputModifiers;
+use crate::renderer::{InputModifiers, PaintExtent};
 /// The room the banner for blocked remote images takes over the body, which
 /// the pane measures since its text wraps with the width.
 fn banner_height(host: &ReaderRef) -> f32 {
@@ -15,39 +15,80 @@ fn banner_height(host: &ReaderRef) -> f32 {
     }
 }
 
-fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) {
-    repaint_reader_inner(host, renderer, gpu, false);
-}
+/// How long a reader rests before the tiles around the part in view are
+/// painted: as long as WebKit waits with them after a page has loaded.
+const MARGIN_DELAY: Duration = Duration::from_millis(500);
 
-fn repaint_reader_inner(
+/// Paint what a reader shows of its message on the CPU, and the tiles around
+/// that once it has been at rest.
+pub(super) fn paint_reader(
     host: &ReaderRef,
     renderer: &Rc<RefCell<GpuEmailRenderer>>,
-    gpu: bool,
-    incremental: bool,
-) {
-    if !gpu {
-        let (width, height) = email_viewport_size(host);
-        let result = if incremental {
-            renderer.borrow_mut().render_cpu_scroll_step(
-                width,
-                height,
-                host.window().scale_factor(),
-            )
-        } else {
-            renderer
-                .borrow_mut()
-                .render_cpu_if_needed(width, height, host.window().scale_factor())
-        };
-        match result {
-            Ok(Some(frame)) => apply_cpu_frame(host, frame),
-            Ok(None) => {}
-            Err(error) => {
-                host.email().set_notice(error.into());
-                host.email().set_reader_mode(false);
-                host.ui().set_text_mode(true);
-            }
-        }
+) -> Result<(), String> {
+    paint_reader_extent(host, renderer, PaintExtent::InView)?;
+    paint_margin_later(host, renderer);
+    Ok(())
+}
+
+fn paint_reader_extent(
+    host: &ReaderRef,
+    renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    extent: PaintExtent,
+) -> Result<(), String> {
+    let (width, height) = email_viewport_size(host);
+    let scale = host.window().scale_factor();
+    let frame = renderer
+        .borrow_mut()
+        .render_cpu(width, height, scale, extent)?;
+    if let Some(frame) = frame {
+        apply_cpu_frame(host, frame);
     }
+    Ok(())
+}
+
+/// Each call starts the wait again, so a message that keeps changing, or a
+/// window being resized, paints only what shows.
+pub(super) fn paint_margin_later(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
+    if !renderer.borrow().needs_margin() {
+        return;
+    }
+    let reader = host.host();
+    let weak = Rc::downgrade(renderer);
+    renderer
+        .borrow()
+        .margin_timer
+        .start(slint::TimerMode::SingleShot, MARGIN_DELAY, move || {
+            if let (Some(host), Some(renderer)) = (reader.upgrade(), weak.upgrade())
+                && let Err(error) = paint_reader_extent(&host, &renderer, PaintExtent::Everything)
+            {
+                show_as_text(&host, error);
+            }
+        });
+}
+
+/// Show a message that couldn't be painted as text.
+fn show_as_text(host: &ReaderRef, error: String) {
+    host.email().set_notice(error.into());
+    host.email().set_reader_mode(false);
+    host.ui().set_text_mode(true);
+}
+
+fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) {
+    if !gpu && let Err(error) = paint_reader(host, renderer) {
+        show_as_text(host, error);
+    }
+    finish_repaint(host, renderer);
+}
+
+/// Paint a step of a scroll.
+fn repaint_scrolled(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) {
+    if !gpu && let Err(error) = paint_reader_extent(host, renderer, PaintExtent::ScrollStep) {
+        show_as_text(host, error);
+    }
+    finish_repaint(host, renderer);
+}
+
+fn finish_repaint(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     sync_reader_metadata(host, renderer);
     if !renderer.borrow().selection_active() {
         update_email_selection(host, renderer);
@@ -70,8 +111,12 @@ fn schedule_scroll_frame(
     Timer::single_shot(Duration::from_millis(16), move || {
         pending.set(false);
         if let (Some(host), Some(renderer)) = (reader.upgrade(), renderer.upgrade()) {
-            repaint_reader_inner(&host, &renderer, gpu, true);
-            if !gpu && renderer.borrow().needs_repaint() {
+            repaint_scrolled(&host, &renderer, gpu);
+            let more = {
+                let renderer = renderer.borrow();
+                renderer.needs_repaint() || renderer.needs_margin()
+            };
+            if !gpu && more {
                 schedule_scroll_frame(&host, &renderer, gpu, &pending);
             }
         }
@@ -253,13 +298,18 @@ pub(super) fn register_renderer_input_callbacks(
         };
         let dirty = r
             .borrow_mut()
-            .set_visible_region((y - banner_height(&host)).max(0.0), height);
+            .set_visible_region(y - banner_height(&host), height);
         if !gpu && r.borrow().has_selection() {
             let rects = r.borrow().selection_rects();
             host.email()
                 .set_selection_rects(ModelRc::new(VecModel::from(rects)));
         }
         if dirty {
+            // What came into view shows with the scroll that brought it, and
+            // the steps after it go at the pace of a frame.
+            if !gpu && !scroll_pending.get() && r.borrow().shows_blank() {
+                repaint_scrolled(&host, &r, gpu);
+            }
             schedule_scroll_frame(&host, &r, gpu, &scroll_pending);
         }
     });
