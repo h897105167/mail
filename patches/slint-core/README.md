@@ -44,7 +44,7 @@ animations does, lasted only until then.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight patches, which are
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -101,6 +101,11 @@ shows as fully transparent.
 scrolling follow it. The backend still records what the system reports, and
 `None` follows that again, as an application's own setting and
 `gtk_settings_reset_property()` work in GTK.
+
+`0009-translations-as-ranges.patch` reads bundled translations from one string
+with a table of ranges. It is the core's part of
+[Slint #15133](https://github.com/slint-ui/slint/pull/15133), which the code
+from the patched compiler needs; see `patches/slint-compiler/README.md`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
