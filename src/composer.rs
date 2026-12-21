@@ -1858,7 +1858,7 @@ impl ComposeSession {
         // sideways, so the part in view reaches further down it.
         let fit = width / renderer.layout_width.max(width);
         renderer.set_visible_region(
-            ((ui.get_editor_scroll_y() - ui.get_quote_top()) / fit).max(0.0),
+            (ui.get_editor_scroll_y() - ui.get_quote_top()) / fit,
             viewport / fit,
         );
         match renderer.render_cpu_if_needed(width as u32, viewport as u32, scale) {
