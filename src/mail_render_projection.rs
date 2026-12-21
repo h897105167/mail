@@ -382,6 +382,14 @@ pub(super) fn apply_email(
     } else {
         None
     };
+    // A message loaded again shows where it did, and a new one from its top.
+    // The pane tells when that isn't so.
+    let top = if same_message {
+        email_renderer.borrow().visible_region().0
+    } else {
+        0.0
+    };
+    let height = ui.get_email_viewport_height();
     // Drop the old DOM, decoded images and tile model before allocating the
     // replacement. Selection offsets above are small and can be restored.
     email_renderer.borrow_mut().clear();
@@ -415,10 +423,10 @@ pub(super) fn apply_email(
         renderer.set_email(prepared);
         renderer.restore_selection(bookmark);
         renderer.loaded_key = Some(key);
-        renderer.set_visible_region(-scroll, ui.get_email_viewport_height());
+        renderer.set_visible_region(top, height);
         let (width, height) = email_viewport_size(host);
         let rendered =
-            match renderer.render_cpu_if_needed(width, height, host.window().scale_factor()) {
+            match renderer.render_cpu(width, height, scale, renderer::PaintExtent::InView) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => return Ok(()),
                 Err(error) => {
@@ -438,6 +446,7 @@ pub(super) fn apply_email(
         ui.set_selected_plain_text(plain_text.into());
         update_email_selection(host, email_renderer);
         apply_cpu_frame(host, rendered);
+        paint_margin_later(host, email_renderer);
         return Ok(());
     }
 
@@ -445,9 +454,7 @@ pub(super) fn apply_email(
     email_renderer.borrow_mut().set_email(prepared);
     email_renderer.borrow_mut().restore_selection(bookmark);
     email_renderer.borrow_mut().loaded_key = Some(key);
-    email_renderer
-        .borrow_mut()
-        .set_visible_region(-scroll, ui.get_email_viewport_height());
+    email_renderer.borrow_mut().set_visible_region(top, height);
     ui.set_email_tiles(ModelRc::new(VecModel::default()));
     ui.set_email_links(ModelRc::new(VecModel::from(
         links.into_iter().map(slint_email_link).collect::<Vec<_>>(),
