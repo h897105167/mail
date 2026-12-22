@@ -1,4 +1,4 @@
-// Which way keeps a window's three buttons where a taller toolbar row wants them?
+// What an empty toolbar does to a window whose content fills all of it.
 import AppKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -6,243 +6,252 @@ let out = CommandLine.arguments[1], tag = CommandLine.arguments[2]
 let wanted = Set(CommandLine.arguments[3].split(separator: ",").map(String.init))
 func log(_ s: String) { print(s) }
 @MainActor func pause(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
-func post(_ t: CGEventType, _ p: CGPoint) {
-    CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+func post(_ t: CGEventType, _ p: CGPoint, _ b: CGMouseButton = .left, clicks: Int64 = 1) {
+    let e = CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: b)!
+    e.setIntegerValueField(.mouseEventClickState, value: clicks)
+    e.post(tap: .cghidEventTap)
 }
 func run(_ path: String, _ args: [String]) {
     let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args
     try? p.run(); p.waitUntilExit()
 }
-
-final class Content: NSView {
-    override var isFlipped: Bool { true }
-    override func draw(_ r: NSRect) { NSColor.textBackgroundColor.setFill(); bounds.fill() }
-    override func mouseDown(with e: NSEvent) { log("    the content got the click at \(e.locationInWindow)") }
-    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+func picture(_ name: String, _ x: Int, _ y: Int, _ w: Int, _ h: Int) {
+    run("/usr/sbin/screencapture", ["-x", "-t", "png", "-R\(x),\(y),\(w),\(h)", "\(out)/\(tag)-\(name).png"])
 }
 
-let band: CGFloat = 44, x0: CGFloat = 20
+final class Content: NSView {
+    var color = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+    var clear: CGFloat = 0
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override func draw(_ r: NSRect) { color.setFill(); NSRect(x: clear, y: 0, width: bounds.width - clear, height: bounds.height).fill() }
+    func say(_ what: String, _ e: NSEvent) { log("    the content got \(what) (\(e.clickCount)) at \(Int(e.locationInWindow.x)),\(Int(bounds.height - e.locationInWindow.y)) from the top") }
+    override func mouseDown(with e: NSEvent) { say("a press", e) }
+    override func mouseDragged(with e: NSEvent) { say("a drag", e) }
+    override func rightMouseDown(with e: NSEvent) { say("a right press", e) }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+}
+final class Ghost: NSView {
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }
+}
+final class Items: NSObject, NSToolbarDelegate {
+    let height: CGFloat
+    init(_ h: CGFloat) { height = h }
+    let id = NSToolbarItem.Identifier("row")
+    func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { [id] }
+    func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { [id] }
+    func toolbar(_ t: NSToolbar, itemForItemIdentifier i: NSToolbarItem.Identifier, willBeInsertedIntoToolbar f: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: i)
+        let v = Ghost(frame: NSRect(x: 0, y: 0, width: 1, height: height))
+        v.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        v.heightAnchor.constraint(equalToConstant: height).isActive = true
+        item.view = v
+        item.isBordered = false
+        return item
+    }
+}
 
 @MainActor final class Case {
     let w: NSWindow
-    var native: [NSPoint] = []
+    let content = Content()
+    var keep: [AnyObject] = []
     var tokens: [NSObjectProtocol] = []
-    var applied = 0
-    var busy = false
     init(_ name: String) {
-        w = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 700, height: 420),
+        log("== \(tag) \(name)")
+        w = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 700, height: 420),
                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.isMovable = false
         w.title = name
-        w.contentView = Content()
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.contentView = content
         w.collectionBehavior = [.fullScreenPrimary]
     }
     var buttons: [NSView] { [.closeButton, .miniaturizeButton, .zoomButton].compactMap { w.standardWindowButton($0) } }
     var container: NSView { buttons[0].superview!.superview! }
     var frame: NSView { w.contentView!.superview! }
-    func hand() {
-        busy = true
-        defer { busy = false }
-        if native.isEmpty { native = buttons.map { $0.frame.origin } }
-        applied += 1
-        let c = container
-        var f = c.frame
-        f.size.height = band
-        f.origin.y = w.frame.height - band
-        c.frame = f
-        for (b, o) in zip(buttons, native) {
-            b.setFrameOrigin(NSPoint(x: x0 + o.x - native[0].x, y: ((band - b.frame.height) / 2).rounded()))
-        }
+    func toolbar(_ style: NSWindow.ToolbarStyle, item: CGFloat? = nil) {
+        let t = NSToolbar(identifier: item.map { "t\($0)" } ?? "t")
+        t.displayMode = .iconOnly
+        if let item { let d = Items(item); keep.append(d); t.delegate = d }
+        w.toolbar = t; w.toolbarStyle = style
     }
-    func watch() {
-        for v in [container] + buttons {
-            v.postsFrameChangedNotifications = true
-            tokens.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: v, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, !self.busy, !self.w.styleMask.contains(.fullScreen) else { return }
-                    self.hand()
-                }
-            })
-        }
-    }
-    func rects() -> [NSRect] { buttons.map { frame.convert($0.bounds, from: $0) } }
-    func hover() -> [NSRect] {
-        let h = rects()[0].height
-        return frame.trackingAreas.filter { ($0.owner as AnyObject?) === frame && abs($0.rect.height - h) < 0.6 }.map(\.rect)
-    }
-    func top(_ r: NSRect) -> String {
-        let y = frame.isFlipped ? r.minY : frame.bounds.height - r.maxY
-        return "(\(r.minX),\(y) \(r.width)x\(r.height))"
-    }
-    func report(_ label: String) {
-        let r = rects()
-        let centres = r.map { b -> String in
-            "\(b.midX),\(frame.isFlipped ? b.midY : frame.bounds.height - b.midY)"
-        }.joined(separator: " ")
+    func where_() -> String {
+        let r = buttons.map { frame.convert($0.bounds, from: $0) }
+        let down = { (b: NSRect) -> CGFloat in self.frame.isFlipped ? b.midY : self.frame.bounds.height - b.midY }
         let all = r[0].union(r[2])
-        let h = hover()
-        log("  \(label): centres \(centres) | container \(container.frame.height) high | title bar \(w.frame.height - w.contentLayoutRect.height) | hover \(h.map(top)) \(h.contains(all) ? "OK" : "not on the buttons \(top(all))")")
+        let areas = frame.trackingAreas.filter { ($0.owner as AnyObject?) === frame && abs($0.rect.height - all.height) < 0.6 }.map(\.rect)
+        return "first button's middle \(r[0].midX),\(down(r[0])), \(r[1].midX - r[0].midX) apart, \(r[0].width) wide | container \(container.frame.height) | title bar \(w.frame.height - w.contentLayoutRect.height) | hover \(areas.contains(all) ? "OK" : "WRONG")"
     }
-    func hits() {
-        let rows: [CGFloat] = [8, 22, 38], columns: [CGFloat] = [120, 300, 500, 690]
-        for y in rows {
-            let down: CGFloat = frame.isFlipped ? y : frame.bounds.height - y
-            let found = columns.map { x -> String in
-                let v = frame.hitTest(NSPoint(x: x, y: down))
-                return "\(Int(x)): \(v.map { String(describing: type(of: $0)) } ?? "nothing")"
-            }
-            log("  what is under the pointer \(Int(y)) px down: \(found.joined(separator: ", "))")
-        }
+    var top: CGFloat { NSScreen.screens[0].frame.height - w.frame.maxY }
+    func shot(_ name: String, _ width: Int = 260, _ height: Int = 90, margin: Int = 0) {
+        picture(name, Int(w.frame.minX) - margin, Int(top) - margin, width + margin, height + margin)
     }
-    func shot(_ name: String) {
-        let f = w.frame, H = NSScreen.screens[0].frame.height
-        run("/usr/sbin/screencapture", ["-x", "-t", "png", "-R\(Int(f.minX)),\(Int(H - f.maxY)),220,90", "\(out)/\(tag)-\(name).png"])
-    }
-    func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: w.frame.minX + x, y: NSScreen.screens[0].frame.height - w.frame.maxY + y) }
-    func sidebar() {
+    func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: w.frame.minX + x, y: top + y) }
+    func sidebar(_ width: CGFloat = 240) {
         let inside = NSViewController(); inside.view = NSView()
         let item = NSSplitViewItem(sidebarWithViewController: inside)
         item.canCollapse = false
         let split = NSSplitViewController(); split.addSplitViewItem(item)
-        let ground = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: w.contentView!.bounds.height))
+        let ground = NSView(frame: NSRect(x: 0, y: 0, width: width, height: content.bounds.height))
         ground.autoresizingMask = [.height]
         split.view.frame = ground.bounds
         split.view.autoresizingMask = [.width, .height]
         ground.addSubview(split.view)
-        w.contentView!.addSubview(ground, positioned: .below, relativeTo: nil)
-        item.maximumThickness = 240; item.minimumThickness = 240
+        content.addSubview(ground, positioned: .below, relativeTo: nil)
+        item.maximumThickness = width; item.minimumThickness = width
         ground.layoutSubtreeIfNeeded()
         keep.append(split)
+        content.clear = width; content.needsDisplay = true
     }
-    var keep: [AnyObject] = []
-
-    /// What AppKit does to the buttons at moments of its own. `again` puts them back by hand before each.
-    func moments(again: Bool) async {
-        func check(_ label: String, _ wait: UInt64 = 400, _ act: () async -> Void) async {
-            if again { hand() }
-            let before = applied
-            await act()
-            report("\(label), at once")
-            await pause(wait)
-            report("\(label), later" + (tokens.isEmpty ? "" : " [put back \(applied - before) times]"))
-        }
-        await check("our sidebar goes in") { sidebar() }
-        await check("dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
-        await check("light") { NSApp.appearance = NSAppearance(named: .aqua) }
-        await check("a new title") { w.title = "Another title" }
-        let other = NSWindow(contentRect: NSRect(x: 40, y: 60, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
-        other.isReleasedWhenClosed = false
-        await check("another window in front") { other.makeKeyAndOrderFront(nil) }
-        await check("in front again") { other.orderOut(nil); w.makeKeyAndOrderFront(nil) }
-        await check("a larger size") { var f = w.frame; f.size.width += 60; f.size.height += 40; w.setFrame(f, display: true) }
-        await check("the edge dragged by the pointer", 700) {
-            let from = point(w.frame.width, w.frame.height)
-            post(.mouseMoved, from); await pause(150); post(.leftMouseDown, from); await pause(80)
-            for i in 1...10 { post(.leftMouseDragged, CGPoint(x: from.x - CGFloat(i * 5), y: from.y - CGFloat(i * 3))); await pause(20) }
-            post(.leftMouseUp, CGPoint(x: from.x - 50, y: from.y - 30)); await pause(200)
-        }
-        await check("full screen", 200) { w.toggleFullScreen(nil); await pause(2200) }
-        await check("out of full screen", 300) { w.toggleFullScreen(nil); await pause(2200) }
-        await check("minimised and back", 1200) { w.miniaturize(nil); await pause(1200); w.deminiaturize(nil) }
-    }
-    func done() { for t in tokens { NotificationCenter.default.removeObserver(t) }; w.orderOut(nil) }
+    func show() async { w.makeKeyAndOrderFront(nil); await pause(350) }
+    func done() async { for t in tokens { NotificationCenter.default.removeObserver(t) }; w.orderOut(nil); await pause(80) }
 }
 
-@MainActor func start(_ name: String) async -> Case {
-    log("== \(tag) \(name)")
-    let c = Case(name)
-    c.w.makeKeyAndOrderFront(nil)
-    await pause(400)
-    c.report("as AppKit places them")
-    return c
+@MainActor func geometry() async {
+    let plain = Case("no toolbar"); await plain.show(); log("  \(plain.where_())"); await plain.done()
+    let styles: [(String, NSWindow.ToolbarStyle)] = [("unified", .unified), ("compact", .unifiedCompact)]
+    for (name, style) in styles {
+        for item in [nil, 20, 24, 28, 32, 36, 40, 44, 48, 52] as [CGFloat?] {
+            let c = Case("toolbar \(name), item \(item.map { "\(Int($0)) high" } ?? "none")")
+            c.toolbar(style, item: item)
+            await c.show()
+            log("  \(c.where_())")
+            if item == nil || item == 44 { c.shot("geometry-\(name)-\(item.map { "\(Int($0))" } ?? "none")") }
+            await c.done()
+        }
+    }
 }
 
-@MainActor func all() async {
-    if wanted.contains("hand") {
-        let c = await start("moved by hand, put back only when we hear of it")
-        await c.moments(again: true)
-        c.hand()
-        let spots: [(String, CGFloat, CGFloat)] = [("a", 27, 17), ("b", 27, 27), ("c", 38.5, 22), ("d", 73, 27)]
-        for (n, x, y) in spots {
-            post(.mouseMoved, c.point(300, 300)); await pause(200)
-            post(.mouseMoved, c.point(x, y)); await pause(350)
-            c.shot("hand-pointer-\(n)")
+/// Toolbar in full screen: left alone, taken away, hidden.
+@MainActor func fullscreen() async {
+    enum Way: String, CaseIterable { case none = "no-toolbar", left = "left-alone", gone = "gone-back-at-will-exit", late = "gone-back-at-did-exit", hidden = "hidden" }
+    let screen = NSScreen.screens[0].frame
+    for way in Way.allCases {
+        let c = Case("full screen, \(way.rawValue)")
+        if way != .none { c.toolbar(.unified) }
+        let on = { (name: Notification.Name, act: @escaping @MainActor () -> Void) in
+            c.tokens.append(NotificationCenter.default.addObserver(forName: name, object: c.w, queue: nil) { _ in MainActor.assumeIsolated { act() } })
         }
-        c.done()
-    }
-    if wanted.contains("watch") {
-        let c = await start("moved by hand and watched")
-        c.hand(); c.watch()
-        await c.moments(again: false)
-        c.done()
-    }
-    if wanted.contains("hover") {
-        let c = await start("ways to move the hover area")
-        c.hand(); c.report("moved")
-        let f = c.frame, w = c.w
-        let ways: [(String, () -> Void)] = [
-            ("updateTrackingAreas of the frame", { f.updateTrackingAreas() }),
-            ("updateTrackingAreas of container and buttons", { c.container.updateTrackingAreas(); c.buttons.forEach { $0.updateTrackingAreas() } }),
-            ("cursor rects", { w.invalidateCursorRects(for: f); w.resetCursorRects() }),
-            ("a live resize's start and end", { f.viewWillStartLiveResize(); f.viewDidEndLiveResize() }),
-            ("the window's own frame again", { w.setFrame(w.frame, display: true) }),
-            ("a frame one point larger and back", { var r = w.frame; r.size.height += 1; w.setFrame(r, display: false); r.size.height -= 1; w.setFrame(r, display: false); c.hand() }),
-            ("the style mask again", { w.styleMask.remove(.resizable); w.styleMask.insert(.resizable); c.hand() }),
-            ("movable on and off", { w.isMovable = true; w.isMovable = false }),
-            ("ignoresMouseEvents on and off", { w.ignoresMouseEvents = true; w.ignoresMouseEvents = false }),
-            ("the private call", { let s = NSSelectorFromString("_updateMouseTracking"); if f.responds(to: s) { f.perform(s) } else { log("    has no _updateMouseTracking") } }),
-        ]
-        for (name, way) in ways {
-            // Back to a stale area: AppKit's place, its own rebuild, then ours.
-            c.container.frame.size.height = 32; c.container.frame.origin.y = w.frame.height - 32
-            for (b, o) in zip(c.buttons, c.native) { b.setFrameOrigin(o) }
-            let s = NSSelectorFromString("_updateMouseTracking"); if f.responds(to: s) { f.perform(s) }
-            c.hand()
-            way()
-            c.report(name)
-            await pause(120)
-            c.report(name + ", later")
+        switch way {
+        case .none, .left: break
+        case .gone, .late:
+            on(NSWindow.willEnterFullScreenNotification) { c.w.toolbar = nil }
+            on(way == .gone ? NSWindow.willExitFullScreenNotification : NSWindow.didExitFullScreenNotification) { c.toolbar(.unified) }
+        case .hidden:
+            on(NSWindow.willEnterFullScreenNotification) { c.w.toolbar?.isVisible = false }
+            on(NSWindow.willExitFullScreenNotification) { c.w.toolbar?.isVisible = true }
         }
-        c.done()
+        await c.show()
+        log("  before: \(c.where_())")
+        c.w.toggleFullScreen(nil); await pause(1900)
+        log("  in full screen: frame \(Int(c.w.frame.width))x\(Int(c.w.frame.height)) at \(Int(c.w.frame.minY)), content \(Int(c.content.frame.width))x\(Int(c.content.frame.height)), title bar \(c.w.frame.height - c.w.contentLayoutRect.height)")
+        post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(250)
+        picture("full-\(way.rawValue)", 0, 0, Int(screen.width), 120)
+        post(.mouseMoved, CGPoint(x: 400, y: 2)); await pause(60); post(.mouseMoved, CGPoint(x: 402, y: 0)); await pause(900)
+        picture("full-\(way.rawValue)-pointer-at-top", 0, 0, Int(screen.width), 120)
+        post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(700)
+        c.w.toggleFullScreen(nil)
+        for (i, wait) in [350, 350, 400, 900].enumerated() {
+            await pause(UInt64(wait))
+            picture("full-\(way.rawValue)-leaving-\(i)", 0, 0, Int(screen.width), Int(min(screen.height, 420)))
+        }
+        await pause(300)
+        log("  after: \(c.where_())")
+        await c.done()
     }
-    if wanted.contains("accessory") {
-        let sides: [(String, NSLayoutConstraint.Attribute, Bool)] = [("left", .left, false), ("right", .right, false), ("left, adjusts itself", .left, true)]
-        for (name, side, auto) in sides {
-            let c = await start("a title bar accessory \(band) high, \(name)")
-            let vc = NSTitlebarAccessoryViewController()
-            vc.view = NSView(frame: NSRect(x: 0, y: 0, width: 1, height: band))
-            vc.layoutAttribute = side
-            vc.automaticallyAdjustsSize = auto
-            c.w.addTitlebarAccessoryViewController(vc)
-            c.report("added, at once"); await pause(400); c.report("added, later")
-            c.hits()
-            if name == "left" { await c.moments(again: false); c.hits() }
-            c.done()
+}
+
+/// What a press in the toolbar's place does.
+@MainActor func events() async {
+    let c = Case("presses in the toolbar's place")
+    c.toolbar(.unified)
+    await c.show()
+    let start = c.w.frame
+    for y in [6, 26, 48, 60] as [CGFloat] {
+        let p = c.point(300, y)
+        post(.mouseMoved, p); await pause(60)
+        post(.leftMouseDown, p); await pause(30); post(.leftMouseUp, p); await pause(700)
+        log("  a drag from \(Int(y)) px down")
+        post(.leftMouseDown, p); await pause(40)
+        for i in 1...4 { post(.leftMouseDragged, CGPoint(x: p.x + CGFloat(i * 10), y: p.y + CGFloat(i * 6))); await pause(25) }
+        post(.leftMouseUp, CGPoint(x: p.x + 40, y: p.y + 24)); await pause(150)
+        log("  the window \(c.w.frame == start ? "stayed" : "moved to \(c.w.frame)")")
+        c.w.setFrame(start, display: true)
+        await pause(600)
+        log("  a double-click \(Int(y)) px down")
+        post(.leftMouseDown, p, clicks: 1); post(.leftMouseUp, p, clicks: 1); await pause(60)
+        post(.leftMouseDown, p, clicks: 2); post(.leftMouseUp, p, clicks: 2); await pause(500)
+        log("  the window \(c.w.frame == start ? "stayed" : "changed to \(c.w.frame)"), minimised: \(c.w.isMiniaturized)")
+        c.w.setFrame(start, display: true)
+        post(.rightMouseDown, p, .right); await pause(40); post(.rightMouseUp, p, .right); await pause(250)
+    }
+    c.shot("after-right-press", 700, 200)
+    await c.done()
+}
+
+/// The window's corner, and whether anything is drawn over the content.
+@MainActor func looks() async {
+    let screen = NSScreen.screens[0].frame
+    let back = NSWindow(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+    back.isReleasedWhenClosed = false
+    back.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+    back.orderFront(nil)
+    for (mode, look) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
+        NSApp.appearance = NSAppearance(named: look)
+        for (name, style) in [("none", nil), ("unified", NSWindow.ToolbarStyle.unified), ("compact", NSWindow.ToolbarStyle.unifiedCompact)] as [(String, NSWindow.ToolbarStyle?)] {
+            let c = Case("looks, \(mode), \(name)")
+            c.content.color = mode == "light" ? .white : NSColor(srgbRed: 0.118, green: 0.118, blue: 0.118, alpha: 1)
+            if let style { c.toolbar(style) }
+            await c.show()
+            c.shot("plain-\(mode)-\(name)", 710, 100, margin: 10)
+            c.sidebar(); await pause(500)
+            log("  with a sidebar: \(c.where_())")
+            c.shot("sidebar-\(mode)-\(name)", 710, 430, margin: 10)
+            if mode == "light" && style == .unified {
+                let other = NSWindow(contentRect: NSRect(x: 20, y: 20, width: 120, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
+                other.isReleasedWhenClosed = false
+                other.makeKeyAndOrderFront(nil); await pause(350)
+                c.shot("inactive-\(mode)-\(name)", 710, 100, margin: 10)
+                other.orderOut(nil)
+            }
+            await c.done()
         }
     }
-    if wanted.contains("toolbar") {
-        let styles: [(String, NSWindow.ToolbarStyle)] = [("unified", .unified), ("compact", .unifiedCompact)]
-        for (name, style) in styles {
-            let c = await start("an empty toolbar, \(name)")
-            c.w.toolbar = NSToolbar(identifier: "t"); c.w.toolbarStyle = style
-            c.report("added, at once"); await pause(400); c.report("added, later")
-            c.hits()
-            post(.mouseMoved, c.point(300, 22)); post(.leftMouseDown, c.point(300, 22)); await pause(60); post(.leftMouseUp, c.point(300, 22)); await pause(200)
-            c.shot("toolbar-\(name)")
-            if name == "unified" { await c.moments(again: false) }
-            c.done()
-        }
+    NSApp.appearance = NSAppearance(named: .aqua)
+    back.orderOut(nil)
+}
+
+@MainActor func times() async {
+    log("== \(tag) time to add a toolbar")
+    for _ in 0..<3 {
+        let c = Case("time")
+        let t = DispatchTime.now().uptimeNanoseconds
+        c.toolbar(.unified)
+        let a = DispatchTime.now().uptimeNanoseconds
+        c.w.makeKeyAndOrderFront(nil)
+        let b = DispatchTime.now().uptimeNanoseconds
+        log("  added in \(Double(a - t) / 1e6) ms, shown in \(Double(b - a) / 1e6) ms")
+        await pause(100)
+        await c.done()
     }
-    log("== done")
-    exit(0)
 }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.appearance = NSAppearance(named: .aqua)
 app.activate(ignoringOtherApps: true)
-Task { @MainActor in await all() }
+Task { @MainActor in
+    await pause(300)
+    if wanted.contains("geometry") { await geometry() }
+    if wanted.contains("events") { await events() }
+    if wanted.contains("looks") { await looks() }
+    if wanted.contains("times") { await times() }
+    if wanted.contains("fullscreen") { await fullscreen() }
+    log("== done")
+    exit(0)
+}
 app.run()
