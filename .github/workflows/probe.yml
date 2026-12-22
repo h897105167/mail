@@ -1,0 +1,53 @@
+name: Mac window probe
+on:
+  push:
+    branches: [tmp/probe-mac-windows]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.os }} ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: xcode-27, part: system }
+          - { os: xcode-27, part: ours }
+          - { os: macos-26, part: ours }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: The system's own windows
+        if: matrix.part == 'system'
+        run: |
+          cat > all.sh <<'S'
+          part new new colors,ref
+          part new new tabs,controls
+          part new new menus,scrollers
+          part old old ref
+          part old old tabs,controls
+          S
+          ./run.sh source all.sh
+      - name: Our window's structure
+        if: matrix.part == 'ours'
+        run: |
+          cat > all.sh <<'S'
+          part new new ours
+          for kind in none strip full glass vfx; do part new "mem-$kind" mem $kind; done
+          for kind in none strip glass vfx; do part new "mem2-$kind" mem $kind; done
+          S
+          ./run.sh source all.sh
+      - name: Apple's own apps
+        if: always() && matrix.part == 'system'
+        timeout-minutes: 8
+        run: ./apple.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: probe-${{ matrix.os }}-${{ matrix.part }}
+          path: |
+            out
+            !out/mouse
