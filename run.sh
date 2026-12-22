@@ -13,3 +13,5 @@ codesign -f -s - "$app" 2>/dev/null
 "$app/Contents/MacOS/Probe" > out/log.txt 2>&1 & pid=$!
 for _ in $(seq 90); do kill -0 $pid 2>/dev/null || break; sleep 1; done
 kill $pid 2>/dev/null; cat out/log.txt
+# What the see-through bar of full screen gets as its ground, on macOS 15 only: the others are known.
+case "$(sw_vers -productVersion)" in 15*) rm -rf sdk26.2 probe; bash ground.sh ;; esac
