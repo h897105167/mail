@@ -68,6 +68,10 @@ struct LazyStore {
 const JOB_QUEUE_CAPACITY: usize = 128;
 const MAIL_READER_CACHE_KIB: i64 = 2_048;
 const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
+/// How many statements the mail writer keeps prepared. Storing one message
+/// runs about 40 of them, and SQLite takes longer to prepare most than to run
+/// them. One takes about 6 KB, until [`Db::release_cache_memory`].
+const MAIL_WRITER_STATEMENTS: usize = 64;
 /// How long a store's writer works before it looks again at whether the
 /// planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
@@ -200,6 +204,18 @@ fn configure_query_connection(conn: &Connection, kind: StoreKind) -> Result<()> 
     Ok(())
 }
 
+fn configure_writer_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
+    if matches!(kind, StoreKind::Mail) {
+        conn.set_prepared_statement_cache_capacity(MAIL_WRITER_STATEMENTS);
+        // SQLite may plan a statement by the values it is given, and prepares
+        // it again once they change. A kept statement's values are cleared
+        // after each use, so those statements were prepared for each message
+        // all the same. With this, plans don't depend on values.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Db {
     write_tx: Option<mpsc::Sender<Command>>,
@@ -315,10 +331,16 @@ fn spawn_conn_thread(
 ) -> Result<mpsc::Sender<Command>> {
     let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
     let query_only = matches!(role, Role::Reader);
-    let conn = open_connection(&path, kind)?;
-    if query_only {
-        configure_query_connection(&conn, kind)?;
-    }
+    let open = move |path: &Path| -> Result<Connection> {
+        let conn = open_connection(path, kind)?;
+        if query_only {
+            configure_query_connection(&conn, kind)?;
+        } else {
+            configure_writer_connection(&conn, kind)?;
+        }
+        Ok(conn)
+    };
+    let conn = open(&path)?;
     std::thread::Builder::new()
         .name(format!("flectar-mail-db-{name}"))
         .spawn(move || {
@@ -334,10 +356,12 @@ fn spawn_conn_thread(
                         let _ = done.send(());
                     }
                     Command::ReleaseMemory(done) => {
-                        // Between jobs no statement holds a page, so SQLite can
-                        // free the whole cache. It never fails on an open
-                        // connection, and later reads fetch pages from the file.
+                        // Between jobs no statement runs or holds a page, so
+                        // the kept ones can go and SQLite can free the whole
+                        // cache. It never fails on an open connection, and
+                        // later reads fetch pages from the file.
                         if let Some(conn) = connection.as_ref() {
+                            conn.flush_prepared_statement_cache();
                             let _ = conn.release_memory();
                         }
                         let _ = done.send(());
@@ -355,11 +379,7 @@ fn spawn_conn_thread(
                     Command::Run(job) => {
                         let result = (|| {
                             if connection.is_none() {
-                                let conn = open_connection(&path, kind)?;
-                                if query_only {
-                                    configure_query_connection(&conn, kind)?;
-                                }
-                                connection = Some(conn);
+                                connection = Some(open(&path)?);
                             }
                             Ok(())
                         })();
@@ -760,10 +780,11 @@ impl Db {
         self.on_each_connection(Command::Release).await
     }
 
-    /// Free the page cache of each live connection once a burst of work is
-    /// over. Connections stay open and later queries read the pages they need
-    /// back from the file. A connection closed by `release_idle_connections`,
-    /// or a store that was never opened, stays closed.
+    /// Free the page cache and the kept statements of each live connection
+    /// once a burst of work is over. Connections stay open and later queries
+    /// read the pages they need back from the file. A connection closed by
+    /// `release_idle_connections`, or a store that was never opened, stays
+    /// closed.
     pub async fn release_cache_memory(&self) -> Result<()> {
         self.on_each_connection(Command::ReleaseMemory).await
     }
@@ -1230,8 +1251,8 @@ mod connection_profile_tests {
         Command, Damage, Db, LONGEST_LOG_LEFT, StatisticsKeeper, StoreKind, refresh_statistics,
         repair, statistics,
     };
-    use rusqlite::Connection;
     use rusqlite::config::DbConfig;
+    use rusqlite::{Connection, StatementStatus};
     use std::time::Duration;
 
     #[tokio::test]
@@ -1329,6 +1350,32 @@ mod connection_profile_tests {
         files.release_cache_memory().await.unwrap();
         assert!(!files.is_open());
         assert!(!temp.path().join("files.db").exists());
+    }
+
+    /// Storing mail runs the same statements for each message, so the writer
+    /// keeps them prepared until its memory is wanted back. SQLite would
+    /// prepare this one again for each: it may plan by whether an account's
+    /// id is 0 or 1.
+    #[tokio::test]
+    async fn the_writer_keeps_its_statements_until_a_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        // How often the statement ran and was prepared again until now.
+        let look_up = |conn: &mut Connection| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id FROM messages WHERE account_id = ?1 AND message_id = ?2
+                 ORDER BY uid IS NULL DESC, id LIMIT 1",
+            )?;
+            let status = [StatementStatus::Run, StatementStatus::RePrepare]
+                .map(|status| statement.get_status(status));
+            statement.exists(rusqlite::params![1, "plans@example.com"])?;
+            Ok(status)
+        };
+        for runs in 0..3 {
+            assert_eq!(mail.write(look_up).await.unwrap(), [runs, 0]);
+        }
+        mail.release_cache_memory().await.unwrap();
+        assert_eq!(mail.write(look_up).await.unwrap(), [0, 0]);
     }
 
     /// Neither a launch nor a view that gives its store back waits for the
