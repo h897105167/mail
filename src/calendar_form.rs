@@ -1829,10 +1829,11 @@ mod tests {
         use i_slint_core::{input::FocusReason, window::WindowInner};
         use slint::platform::{Key, WindowEvent};
         let (_window, app, form) = shown_form("");
+        // The field is below what the form shows, where a click gives no focus.
         WindowInner::from_pub(app.window()).set_focus_item(
             &description_input(&app),
             true,
-            FocusReason::PointerClick,
+            FocusReason::Programmatic,
         );
         let press = |text: slint::SharedString| {
             app.window()
