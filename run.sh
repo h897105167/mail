@@ -15,5 +15,4 @@ one() { # SDK PARTS
   for _ in $(seq 150); do kill -0 $pid 2>/dev/null || break; sleep 1; done
   kill $pid 2>/dev/null; cat "out/log-sdk$1.txt"
 }
-one 26.2 geometry,events,looks,times,fullscreen
-one 15.5 geometry
+one 26.2 times,fullscreen

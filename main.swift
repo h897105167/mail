@@ -126,41 +126,64 @@ final class Items: NSObject, NSToolbarDelegate {
     }
 }
 
-/// Toolbar in full screen: left alone, taken away, hidden.
+/// Ways to have no toolbar in full screen, and what comes back after it.
+final class Hides: NSObject, NSWindowDelegate {
+    func window(_ w: NSWindow, willUseFullScreenPresentationOptions o: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions {
+        log("    proposed \(o.rawValue), menu bar hides itself: \(o.contains(.autoHideMenuBar))")
+        return o.contains(.autoHideMenuBar) ? o.union(.autoHideToolbar) : o
+    }
+}
 @MainActor func fullscreen() async {
-    enum Way: String, CaseIterable { case none = "no-toolbar", left = "left-alone", gone = "gone-back-at-will-exit", late = "gone-back-at-did-exit", hidden = "hidden" }
+    enum Way: String, CaseIterable { case none = "no-toolbar", kept = "kept-will-exit", keptDid = "kept-did-exit", noID = "new-without-id-will-exit", noIDDid = "new-without-id-did-exit", shown = "new-made-visible", hides = "hides-with-menu-bar" }
     let screen = NSScreen.screens[0].frame
+    let hides = Hides()
     for way in Way.allCases {
         let c = Case("full screen, \(way.rawValue)")
-        if way != .none { c.toolbar(.unified) }
+        var made = 0
+        let fresh = { () -> NSToolbar in
+            made += 1
+            let plain = way == .noID || way == .noIDDid
+            let t = plain ? NSToolbar() : NSToolbar(identifier: way == .shown ? "\(way.rawValue)-\(made)" : way.rawValue)
+            t.displayMode = .iconOnly
+            return t
+        }
+        let first = fresh()
+        if way != .none { c.w.toolbar = first; c.w.toolbarStyle = .unified }
+        if way == .hides { c.w.delegate = hides }
         let on = { (name: Notification.Name, act: @escaping @MainActor () -> Void) in
             c.tokens.append(NotificationCenter.default.addObserver(forName: name, object: c.w, queue: nil) { _ in MainActor.assumeIsolated { act() } })
         }
-        switch way {
-        case .none, .left: break
-        case .gone, .late:
+        let back: @MainActor () -> Void = {
+            c.w.toolbar = way == .kept || way == .keptDid ? first : fresh()
+            if way == .shown { c.w.toolbar?.isVisible = true }
+        }
+        if way != .none && way != .hides {
             on(NSWindow.willEnterFullScreenNotification) { c.w.toolbar = nil }
-            on(way == .gone ? NSWindow.willExitFullScreenNotification : NSWindow.didExitFullScreenNotification) { c.toolbar(.unified) }
-        case .hidden:
-            on(NSWindow.willEnterFullScreenNotification) { c.w.toolbar?.isVisible = false }
-            on(NSWindow.willExitFullScreenNotification) { c.w.toolbar?.isVisible = true }
+            on(way == .keptDid || way == .noIDDid ? NSWindow.didExitFullScreenNotification : NSWindow.willExitFullScreenNotification, back)
         }
         await c.show()
         log("  before: \(c.where_())")
-        c.w.toggleFullScreen(nil); await pause(1900)
-        log("  in full screen: frame \(Int(c.w.frame.width))x\(Int(c.w.frame.height)) at \(Int(c.w.frame.minY)), content \(Int(c.content.frame.width))x\(Int(c.content.frame.height)), title bar \(c.w.frame.height - c.w.contentLayoutRect.height)")
-        post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(250)
-        picture("full-\(way.rawValue)", 0, 0, Int(screen.width), 120)
-        post(.mouseMoved, CGPoint(x: 400, y: 2)); await pause(60); post(.mouseMoved, CGPoint(x: 402, y: 0)); await pause(900)
-        picture("full-\(way.rawValue)-pointer-at-top", 0, 0, Int(screen.width), 120)
-        post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(700)
-        c.w.toggleFullScreen(nil)
-        for (i, wait) in [350, 350, 400, 900].enumerated() {
-            await pause(UInt64(wait))
-            picture("full-\(way.rawValue)-leaving-\(i)", 0, 0, Int(screen.width), Int(min(screen.height, 420)))
+        for round in 1...2 {
+            post(.mouseMoved, CGPoint(x: 400, y: 400))
+            c.w.toggleFullScreen(nil)
+            if round == 1 {
+                for i in 0..<5 { picture("fs-\(way.rawValue)-entering-\(i)", 0, 0, Int(screen.width), 420); await pause(40) }
+                await pause(1200)
+            } else { await pause(1800) }
+            log("  in full screen: title bar \(c.w.frame.height - c.w.contentLayoutRect.height), toolbar \(c.w.toolbar.map { $0.isVisible ? "visible" : "hidden" } ?? "none")")
+            if round == 1 {
+                picture("fs-\(way.rawValue)", 0, 0, Int(screen.width), 120)
+                post(.mouseMoved, CGPoint(x: 400, y: 2)); await pause(60); post(.mouseMoved, CGPoint(x: 402, y: 0)); await pause(900)
+                picture("fs-\(way.rawValue)-pointer-at-top", 0, 0, Int(screen.width), 120)
+                post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(700)
+            }
+            c.w.toggleFullScreen(nil)
+            if round == 1 {
+                for i in 0..<9 { picture("fs-\(way.rawValue)-leaving-\(i)", 0, 0, Int(screen.width), 420); await pause(40) }
+                await pause(700)
+            } else { await pause(1700) }
+            log("  after, round \(round): \(c.where_()), toolbar \(c.w.toolbar.map { $0.isVisible ? "visible" : "hidden" } ?? "none")")
         }
-        await pause(300)
-        log("  after: \(c.where_())")
         await c.done()
     }
 }
