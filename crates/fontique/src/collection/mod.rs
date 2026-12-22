@@ -85,6 +85,20 @@ impl Collection {
         }
     }
 
+    /// Creates an unshared collection with the system fonts of this one, and none of the fonts,
+    /// generic families and fallbacks set here.
+    ///
+    /// Both use what the system backend has already loaded, so unlike [`Collection::new`] this
+    /// doesn't look the system fonts up again.
+    pub fn with_same_system_fonts(&self) -> Self {
+        let mut collection = Self::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        collection.inner.system = self.inner.system.clone();
+        collection
+    }
+
     /// Converts an unshared collection into a shared collection
     #[cfg(feature = "std")]
     pub fn make_shared(&mut self) {

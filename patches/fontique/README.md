@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus two patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus three patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -41,6 +41,22 @@ this patch forward until the upstream Android backend handles these cases.
 The host test imports the matcher directly, so check the same cases against
 the replacement before removing `tests/android_font_fallback.rs`.
 
+## One lookup of the system fonts
+
+Slint's text and message text have a font collection each, since the fonts and
+fallbacks registered for them differ, and each looked the system's fonts up. A
+clone of a collection shares the system fonts, but also what is registered in
+it. On Linux the second lookup had Fontconfig read its whole configuration
+again on the UI thread for the first message, and keep a second copy of it.
+
+`0003-share-the-system-fonts-between-collections.patch` adds
+`Collection::with_same_system_fonts`, which gives a collection with the same
+system fonts and nothing else. `share_system_fonts` in `src/renderer.rs` hands
+message text the system fonts of Slint's collection.
+
+Fontique 0.14 has nothing like it. Keep the
+`message_text_shares_only_the_system_fonts_of_the_ui` test.
+
 ## Verification and removal
 
 ```sh
@@ -49,12 +65,13 @@ cargo test --locked --test android_font_fallback
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
-applies both patches, and compares every file with the vendored crate. It also
+applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When the upstream version we use has both fixes, remove the vendored crate,
-this directory, the three manifest patches, the root workspace exclusion, the
-`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and the
-fontique section of `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles
-and `packaging/flatpak/cargo-sources.json`.
+When the upstream version we use has both fixes and lets collections share the
+system fonts, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
+entries, the verifier, its CI step, and the fontique section of
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
