@@ -2249,8 +2249,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     gpu_start::returned();
     #[cfg(system_symbols)]
     look::apple::show(&app);
+    #[cfg(appkit_look)]
+    look::apple::follow(&app);
     #[cfg(system_material)]
     look::windows::follow(&app);
+    #[cfg(wallpaper_colors)]
+    if let Some(schemes) = platform::wallpaper_schemes() {
+        look::material::show(&app, schemes);
+    }
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
@@ -7956,6 +7962,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let app_weak = app.as_weak();
         app.on_appearance_changed(move || {
             if let Some(app) = app_weak.upgrade() {
+                #[cfg(appkit_look)]
+                look::apple::appearance_changed(&app);
                 composer::appearance_changed(&app);
                 reader_window::appearance_changed(&app);
             }

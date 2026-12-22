@@ -1,4 +1,5 @@
-import { HorizontalBox, ScrollView } from "std-widgets.slint";
+import { HorizontalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { ComposeAttachment, ComposeLink } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
@@ -727,6 +728,8 @@ export component ComposerToolbar inherits Rectangle {
 
                 paragraph-menu := PopupMenu {
                     label: @tr("Paragraph style");
+                    // The indents line up with the styles above them.
+                    inset: true;
                     entries: [
                         { id: "heading:0", title: @tr("Normal text"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit0)), checkable: true, checked: root.active-heading == 0 },
                         { id: "heading:1", title: @tr("Heading 1"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit1)), checkable: true, checked: root.active-heading == 1 },
@@ -1120,7 +1123,7 @@ export component ComposerNotice inherits Rectangle {
                 width: parent.width - 28px;
                 height: parent.height;
                 text: root.notice;
-                color: root.notice-is-error ? #d73a49 : root.accent-color;
+                color: root.notice-is-error ? #d73a49 : AppTheme.accent-text;
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;

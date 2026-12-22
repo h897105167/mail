@@ -1,11 +1,16 @@
 //! The Apple-style look on the systems it is made for: its icons are the
-//! system's own symbols.
+//! system's own symbols, and on a Mac its sidebar is AppKit's (`sidebar`), and
+//! its colors and scroll bars are as chosen in System Settings (`settings`).
 //!
 //! `ui/looks/apple/symbols.tsv` names the symbol of each icon, and
 //! `scripts/check-looks.py` writes `roles` from it. The look's own drawings
 //! are its icons on other systems.
 
 mod roles;
+#[cfg(appkit_look)]
+pub(crate) mod settings;
+#[cfg(appkit_look)]
+pub(crate) mod sidebar;
 
 use crate::Icons;
 use crate::platform::system_symbols;
@@ -34,6 +39,37 @@ where
     Icons<'a>: Global<'a, W>,
 {
     roles::set(&Icons::get(window), symbol);
+}
+
+/// Give the main window AppKit's sidebar, and draw with what the user chose in
+/// System Settings. Startup calls it before the window is made.
+#[cfg(appkit_look)]
+pub(crate) fn follow(app: &crate::AppWindow) {
+    settings::follow(app);
+    sidebar::follow(app);
+}
+
+/// Give what AppKit draws the light or dark appearance the app has: the
+/// sidebar and the title bars, and also menus and panels. Where the app's is
+/// the system's, AppKit goes by that itself.
+#[cfg(appkit_look)]
+pub(crate) fn appearance_changed(app: &crate::AppWindow) {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    };
+    let Some(main_thread) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: the names are constants of AppKit.
+    let name = unsafe {
+        match app.get_theme_mode().as_str() {
+            "light" => Some(NSAppearanceNameAqua),
+            "dark" => Some(NSAppearanceNameDarkAqua),
+            _ => None,
+        }
+    };
+    let appearance = name.and_then(NSAppearance::appearanceNamed);
+    NSApplication::sharedApplication(main_thread).setAppearance(appearance.as_deref());
 }
 
 /// The image of the newest of `names` that this system has.

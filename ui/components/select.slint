@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, PopoverSurface, SelectFace, SelectOptionFace } from "../look.slint";
@@ -154,6 +154,8 @@ export component Select inherits Rectangle {
         enabled: root.enabled;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
         focus-visible: trigger.focus-visible;
         open: root.open;
     }
@@ -233,6 +235,8 @@ export component Select inherits Rectangle {
                             current: index == root.current-index;
                             highlighted: index == root.highlighted-index;
                             pressed: option-touch.pressed;
+                            press-x: option-touch.pressed-x;
+                            press-y: option-touch.pressed-y;
 
                             option-touch := TouchArea {
                                 accessible-role: list-item;

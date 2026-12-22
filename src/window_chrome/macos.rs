@@ -13,6 +13,7 @@
 
 use super::{TitleBarAction, WindowFrame};
 use crate::{AppWindow, WindowChrome};
+use objc2::rc::Retained;
 use objc2_app_kit::{
     NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
@@ -127,14 +128,23 @@ fn apply(app: &AppWindow) {
     }
 }
 
-fn ns_window(window: &winit::window::Window) -> Option<objc2::rc::Retained<NSWindow>> {
+/// The view the main window draws in, while the window exists.
+#[cfg(appkit_look)]
+pub(super) fn main_view(app: &AppWindow) -> Option<Retained<NSView>> {
+    app.window().with_winit_window(ns_view).flatten()
+}
+
+fn ns_window(window: &winit::window::Window) -> Option<Retained<NSWindow>> {
+    ns_view(window)?.window()
+}
+
+fn ns_view(window: &winit::window::Window) -> Option<Retained<NSView>> {
     let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
     // SAFETY: winit's content view outlives this call, and winit only hands
     // out its window on the main thread.
-    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-    view.window()
+    unsafe { Retained::retain(handle.ns_view.cast().as_ptr()) }
 }
 
 /// Centre the traffic lights vertically in the toolbar row, with the close
@@ -190,13 +200,13 @@ fn restore_traffic_lights(ns_window: &NSWindow) {
 
 /// The traffic lights sit in an NSTitlebarView inside the title-bar
 /// container that spans the top of the window.
-fn title_bar_container(button: &NSView) -> Option<objc2::rc::Retained<NSView>> {
+fn title_bar_container(button: &NSView) -> Option<Retained<NSView>> {
     // SAFETY: called on the main thread with no concurrent changes to the
     // view hierarchy; the returned views are retained.
     unsafe { button.superview()?.superview() }
 }
 
-fn traffic_lights(ns_window: &NSWindow) -> Option<[objc2::rc::Retained<NSView>; 3]> {
+fn traffic_lights(ns_window: &NSWindow) -> Option<[Retained<NSView>; 3]> {
     let [close, minimize, zoom] =
         BUTTONS.map(|kind| ns_window.standardWindowButton(kind).map(|button| button.into_super().into_super()));
     Some([close?, minimize?, zoom?])

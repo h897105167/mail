@@ -90,7 +90,10 @@ mod renderer {
         // Got WindowEvent::Occluded
         fn occluded(&self, _: bool) {}
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(
+            target_os = "windows",
+            all(target_os = "macos", feature = "renderer-software-transparency")
+        ))]
         fn presentation_may_use_transparency(&self) -> bool {
             false
         }
@@ -1289,10 +1292,16 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
     /// what is behind the window shows through the pixels that aren't opaque. A window whose
     /// ground is a material the system draws behind it, such as Mica, needs that. The software
     /// renderer presents this way for a window whose background wasn't opaque when it was made.
+    /// On macOS it says whether the renderer can: frames there keep their alpha for as long as
+    /// the background isn't opaque, over the window's own ground, which stays opaque. That is
+    /// how a view of the system's in the window shows, such as a sidebar's material.
     ///
     /// Returns false if this window [isn't backed by winit](Self::has_winit_window),
     /// or has no winit window yet because it was never shown.
-    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos"),
+        feature = "renderer-software-transparency"
+    ))]
     fn presentation_may_use_transparency(&self) -> bool;
 }
 
@@ -1370,7 +1379,10 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
         }
     }
 
-    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos"),
+        feature = "renderer-software-transparency"
+    ))]
     fn presentation_may_use_transparency(&self) -> bool {
         i_slint_core::window::WindowInner::from_pub(self)
             .window_adapter()

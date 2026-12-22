@@ -27,9 +27,16 @@ fn main() {
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
-        // The build's look stands on a material the system draws behind the
-        // window: the Windows-style look, on Windows.
+        // The build's look has AppKit's sidebar, colors and scroll bars: the
+        // Apple-style look, on macOS.
+        appkit_look: { all(feature = "look-apple", target_os = "macos") },
+        // The build's look has the system's accent and stands on a material
+        // the system draws behind the window: the Windows-style look, on
+        // Windows.
         system_material: { all(feature = "look-windows", target_os = "windows") },
+        // The build's look draws with the colors the system makes from the
+        // user's wallpaper: the Material look, on Android.
+        wallpaper_colors: { all(feature = "look-material", target_os = "android") },
         // The build's look is Flectar Mail's own, ui/looks/flectar: no
         // feature names another.
         look_flectar: {
