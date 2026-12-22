@@ -372,6 +372,61 @@ final class Hides2: NSObject, NSWindowDelegate {
     }
 }
 
+/// When the bar that comes down in full screen gets a ground of its own, and the frame setting switched there.
+@MainActor func opaque() async {
+    enum Way: String, CaseIterable { case will = "ground-as-it-enters", did = "ground-once-entered", on = "switched-on-there", off = "switched-off-there" }
+    let screen = NSScreen.screens[0].frame
+    let hides = Hides()
+    for way in Way.allCases {
+        let c = Case("ground, \(way.rawValue)")
+        c.content.color = .white
+        c.content.row = true
+        c.w.delegate = hides
+        var integrated = way != .on
+        let toolbar = { () -> NSToolbar in let t = NSToolbar(); t.displayMode = .iconOnly; return t }
+        let apply = {
+            let there = c.w.styleMask.contains(.fullScreen)
+            let frame = c.w.frame
+            c.w.toolbar = integrated ? toolbar() : nil
+            c.w.toolbarStyle = integrated ? .unified : .automatic
+            if integrated { c.w.styleMask.insert(.fullSizeContentView) } else { c.w.styleMask.remove(.fullSizeContentView) }
+            if !there { c.w.setFrame(frame, display: true) }
+            c.w.titlebarAppearsTransparent = integrated && !there
+            c.w.titleVisibility = integrated ? .hidden : .visible
+        }
+        apply()
+        let on = { (name: Notification.Name, act: @escaping @MainActor () -> Void) in
+            c.tokens.append(NotificationCenter.default.addObserver(forName: name, object: c.w, queue: nil) { _ in MainActor.assumeIsolated {
+                log("    \(name.rawValue): the mask has full screen \(c.w.styleMask.contains(.fullScreen))")
+                act()
+            } })
+        }
+        on(NSWindow.willEnterFullScreenNotification) { if way == .will { c.w.titlebarAppearsTransparent = false } }
+        on(NSWindow.didEnterFullScreenNotification) { c.w.titlebarAppearsTransparent = false }
+        on(NSWindow.willExitFullScreenNotification) { c.w.titlebarAppearsTransparent = integrated }
+        on(NSWindow.didExitFullScreenNotification) { }
+        await c.show()
+        log("  before: \(c.where_()), frame \(c.w.frame)")
+        post(.mouseMoved, CGPoint(x: 400, y: 400))
+        c.w.toggleFullScreen(nil)
+        for i in 0..<6 { picture("\(way.rawValue)-entering-\(i)", 0, 0, Int(screen.width), 420); await pause(30) }
+        await pause(1200)
+        if way == .on || way == .off { integrated.toggle(); apply(); await pause(500) }
+        log("  in full screen: title bar \(c.w.frame.height - c.w.contentLayoutRect.height), toolbar \(c.w.toolbar.map { $0.isVisible ? "visible" : "hidden" } ?? "none"), content \(c.content.frame), window \(c.w.frame)")
+        picture("\(way.rawValue)", 0, 0, Int(screen.width), 140)
+        post(.mouseMoved, CGPoint(x: 400, y: 2)); await pause(60); post(.mouseMoved, CGPoint(x: 402, y: 0)); await pause(1000)
+        picture("\(way.rawValue)-pointer-at-top", 0, 0, Int(screen.width), 140)
+        post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(800)
+        picture("\(way.rawValue)-pointer-gone", 0, 0, Int(screen.width), 140)
+        c.w.toggleFullScreen(nil)
+        for i in 0..<10 { picture("\(way.rawValue)-leaving-\(i)", 0, 0, Int(screen.width), 420); await pause(30) }
+        await pause(900)
+        picture("\(way.rawValue)-after", 0, 0, Int(screen.width), 420)
+        log("  after: \(c.where_()), frame \(c.w.frame)")
+        await c.done()
+    }
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.appearance = NSAppearance(named: .aqua)
@@ -384,6 +439,7 @@ Task { @MainActor in
     if wanted.contains("times") { await times() }
     if wanted.contains("sizes") { await sizes() }
     if wanted.contains("fullscreen") { await fullscreen() }
+    if wanted.contains("opaque") { await opaque() }
     for bar in ["hiding", "staying"] where wanted.contains(bar) { await reveal(bar) }
     log("== done")
     exit(0)

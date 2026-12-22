@@ -15,35 +15,5 @@ ours() { # MENU_BAR PARTS
   for _ in $(seq 70); do kill -0 $pid 2>/dev/null || break; sleep 1; done
   kill $pid 2>/dev/null; cat "out/log-$1.txt"
 }
-pointer() { "$PWD/pointer" "$1" "$2"; }
-native() { # MENU_BAR
-  local a
-  for a in Finder Notes Safari; do
-    if [ "$a" = Finder ]; then open "$HOME"; else open -a "$a"; fi
-    for _ in $(seq 20); do osascript -e "tell application \"System Events\" to exists window 1 of process \"$a\"" 2>/dev/null | grep -q true && break; sleep 0.5; done
-    osascript -e "tell application \"System Events\" to tell process \"$a\"" -e "set frontmost to true" -e "set value of attribute \"AXFullScreen\" of window 1 to true" -e "end tell" 2>&1 | sed "s/^/$a: /"
-    sleep 2.5; pointer 400 400; sleep 0.5
-    screencapture -x -R0,0,1024,200 "out/native-$1-$a.png"
-    pointer 400 2; sleep 0.1; pointer 402 0; sleep 1.2
-    screencapture -x -R0,0,1024,200 "out/native-$1-$a-pointer-at-top.png"
-    pointer 400 400; sleep 0.6
-    osascript -e "tell application \"System Events\" to tell process \"$a\" to set value of attribute \"AXFullScreen\" of window 1 to false" 2>&1 | sed "s/^/$a: /"
-    sleep 1.8
-    osascript -e "tell application \"$a\" to quit" 2>/dev/null; sleep 0.5
-  done
-}
-cat > pointer.swift <<'S'
-import CoreGraphics
-let a = CommandLine.arguments
-CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: Double(a[1])!, y: Double(a[2])!), mouseButton: .left)!.post(tap: .cghidEventTap)
-S
-swiftc -O -suppress-warnings pointer.swift -o pointer || exit 1
 defaults read -g AppleMenuBarVisibleInFullscreen 2>&1 | tail -1; defaults read com.apple.controlcenter AutoHideMenuBarOption 2>&1 | tail -1
-ours hiding sizes,hiding
-native hiding
-defaults write -g AppleMenuBarVisibleInFullscreen -bool true
-defaults write -g _HIHideMenuBar -bool false
-defaults write com.apple.controlcenter AutoHideMenuBarOption -int 3
-killall cfprefsd ControlCenter Dock 2>/dev/null; sleep 4
-ours staying staying
-native staying
+ours ground opaque
