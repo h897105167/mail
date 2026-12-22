@@ -2270,6 +2270,9 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.email-viewport-width * max(1, row.width_ratio);
                                                         height: tile.height * root.email-viewport-width * max(1, row.width_ratio);
                                                         source: tile.image;
+                                                        // Lets go of the last tile's pixels
+                                                        // while out of view, too.
+                                                        changed source => { }
                                                         vertical-alignment: top;
                                                         image-fit: fill;
                                                         accessible-role: none;
@@ -2584,6 +2587,9 @@ export component MailReadingPane inherits FocusScope {
 
                                                     for tile in root.email_tiles : Image {
                                                         source: tile.image;
+                                                        // Rows out of view aren't drawn, and would
+                                                        // hold on to the pixels of the tile before.
+                                                        changed source => { }
                                                         x: email-scroll.content-x;
                                                         y: tile.y * root.email-viewport-width * EmailReader.width-ratio + root.banner-offset;
                                                         width: root.email-viewport-width * EmailReader.width-ratio;
