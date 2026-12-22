@@ -537,9 +537,9 @@ final class Flipped: NSView { override var isFlipped: Bool { true } }
 }
 
 @MainActor func deactivate() async {
-    await shell("open -a Finder; sleep 0.3")
-    await pause(250)
-    if NSApp.isActive { log("STILL ACTIVE") }
+    // The other copy has a small window of its own away from ours.
+    await shell("open '\(outDir)/../other/Probe.app'; sleep 0.6")
+    await pause(300)
 }
 
 @MainActor func footprint() -> Double {
@@ -619,6 +619,14 @@ final class Menus: NSObject { @objc func act(_ s: Any?) {} }
     await pause(800)
 
     if parts.contains("colors") { dumpColors() }
+    if parts.contains("other") {
+        let s = NSScreen.screens[0].frame
+        let w = NSWindow(contentRect: NSRect(x: s.maxX - 90, y: 2, width: 88, height: 30), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false; w.title = "Other"
+        w.makeKeyAndOrderFront(nil)
+        await pause(1_200_000)
+        NSApp.terminate(nil); return
+    }
 
     if parts.contains("mem") {
         // One way of drawing the sidebar for each process.
@@ -686,6 +694,12 @@ final class Menus: NSObject { @objc func act(_ s: Any?) {} }
             await shell("\(outDir)/mouse move \(f.midX) \(h - f.maxY + 68)")
             await pause(700)
             await shoot("tabs-\(mode)-hover", a.frame)
+            b.makeKeyAndOrderFront(nil)
+            await shell("\(outDir)/mouse move 5 400")
+            await pause(900)
+            await shoot("tabs-\(mode)-second", b.frame)
+            a.makeKeyAndOrderFront(nil)
+            await pause(900)
             await shell("\(outDir)/mouse move 5 400")
             await deactivate()
             await shoot("tabs-\(mode)-inactive", a.frame)
@@ -702,7 +716,7 @@ final class Menus: NSObject { @objc func act(_ s: Any?) {} }
             ("opaque-content", { d in (true, d ? rgb(0x1e, 0x1e, 0x1e) : .white) }),
             ("clear", { _ in (false, .clear) }),
         ]
-        for kind in ["strip", "full", "glass", "vfx"] {
+        for kind in ["strip"] {
             for (ground, make) in solid {
                 for dark in [false, true] {
                     setDark(dark)
@@ -847,6 +861,11 @@ final class Menus: NSObject { @objc func act(_ s: Any?) {} }
                 await shell("\(outDir)/mouse move \(x) \(y)")
                 await pause(500)
                 await shoot("scrollers-\(mode)-hover\(n)", w.frame)
+                // The overlay bar only widens under the pointer while it shows.
+                await shell("\(outDir)/mouse scroll \(f.minX + r.minX - 40) \(y + 100) -40; \(outDir)/mouse move \(x - 1) \(y); \(outDir)/mouse move \(x) \(y); \(outDir)/mouse move \(x) \(y + 1)")
+                await shoot("scrollers-\(mode)-over\(n)-a", w.frame)
+                await pause(400)
+                await shoot("scrollers-\(mode)-over\(n)-b", w.frame)
                 await shell("\(outDir)/mouse move 5 400")
                 await pause(200)
             }
@@ -861,6 +880,8 @@ final class Menus: NSObject { @objc func act(_ s: Any?) {} }
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) { Task { @MainActor in await run() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+    // With this in the responder chain a tab bar has its button for a new tab.
+    @objc func newWindowForTab(_ sender: Any?) {}
 }
 let app = NSApplication.shared
 let delegate = Delegate()

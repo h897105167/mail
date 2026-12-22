@@ -2,7 +2,22 @@
 # Builds the probe, runs its parts and photographs what it shows.
 set -u
 OUT="$PWD/out"; mkdir -p "$OUT/req" "$OUT/ack" "$OUT/shots"
+# The runner's image turns transparency and motion off (configure-system.sh).
+for key in reduceTransparency reduceMotion; do
+  echo "$key was $(defaults read com.apple.universalaccess $key 2>&1)"
+  defaults write com.apple.universalaccess $key -bool false
+  echo "$key is $(defaults read com.apple.universalaccess $key 2>&1)"
+done
+killall universalaccessd cfprefsd Dock ControlCenter SystemUIServer WindowManager 2>/dev/null
+sleep 4
 { sw_vers; xcodebuild -version; swiftc --version; sysctl -n machdep.cpu.brand_string hw.memsize; system_profiler SPDisplaysDataType; } > "$OUT/system.txt" 2>&1
+# What macOS 27 added to the parts of AppKit the app would use.
+headers="$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/AppKit.framework/Headers"
+for name in NSMenuItem NSMenu NSSplitViewItem NSSplitViewController NSGlassEffectView NSVisualEffectView NSScroller NSScrollView \
+    NSSegmentedControl NSTabView NSWindow NSWindowTab NSColor NSView NSApplication NSToolbar NSToolbarItem NSButton NSTableView NSOutlineView; do
+  echo "== $name"; grep -n -B2 -A1 'macos(27' "$headers/$name.h" | cut -c1-240 | head -60
+done > "$OUT/new-in-27.txt" 2>&1
+grep -rln 'macos(27' "$headers" | xargs -n1 basename >> "$OUT/new-in-27.txt" 2>&1
 swiftc -O -swift-version 5 mouse.swift -o "$OUT/mouse" || exit 1
 swiftc -O -swift-version 5 -suppress-warnings -target arm64-apple-macos14.0 main.swift -o probe-bin || exit 1
 otool -l probe-bin | grep -A6 LC_BUILD_VERSION
@@ -34,7 +49,7 @@ serve() { # runs the probe's requests until it is gone
     done
     sleep 0.03
   done
-  kill -0 "$pid" 2>/dev/null && { echo "timed out"; pkill -x Probe; sleep 1; }
+  kill -0 "$pid" 2>/dev/null && { echo "timed out"; pkill -f "$PWD/new/Probe.app"; sleep 1; }
 }
 
 part() { # NAME TAG PARTS [ARG]
@@ -45,5 +60,8 @@ part() { # NAME TAG PARTS [ARG]
 }
 export -f serve part bundle; export OUT
 bundle new ""
-bundle old 15.5
+bundle other ""
+open -n "$PWD/other/Probe.app" --args "$OUT" other other
+sleep 1
 "$@"
+pkill -f "$PWD/other/Probe.app" || true

@@ -25,11 +25,9 @@ jobs:
         if: matrix.part == 'system'
         run: |
           cat > all.sh <<'S'
-          part new new colors,ref
+          part new new ref
           part new new tabs,controls
           part new new menus,scrollers
-          part old old ref
-          part old old tabs,controls
           S
           ./run.sh source all.sh
       - name: Our window's structure
@@ -37,8 +35,7 @@ jobs:
         run: |
           cat > all.sh <<'S'
           part new new ours
-          for kind in none strip full glass vfx; do part new "mem-$kind" mem $kind; done
-          for kind in none strip glass vfx; do part new "mem2-$kind" mem $kind; done
+          for kind in none strip; do part new "mem-$kind" mem $kind; done
           S
           ./run.sh source all.sh
       - name: Apple's own apps
@@ -46,7 +43,7 @@ jobs:
         timeout-minutes: 8
         run: ./apple.sh
       - name: Our real app
-        if: always() && matrix.part == 'ours'
+        if: false
         timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
