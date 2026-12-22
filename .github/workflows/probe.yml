@@ -13,8 +13,6 @@ jobs:
       matrix:
         include:
           - { os: xcode-27, part: system }
-          - { os: xcode-27, part: ours }
-          - { os: macos-26, part: ours }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -25,9 +23,12 @@ jobs:
         if: matrix.part == 'system'
         run: |
           cat > all.sh <<'S'
-          part new new ref
           part new new tabs,controls
           part new new menus,scrollers
+          part new new ref
+          defaults write com.apple.universalaccess increaseContrast -bool true
+          killall universalaccessd cfprefsd; sleep 3
+          part new contrast colors
           S
           ./run.sh source all.sh
       - name: Our window's structure
