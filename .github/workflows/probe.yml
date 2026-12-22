@@ -1,60 +1,25 @@
-name: Mac window probe
+name: Title bar probe
 on:
   push:
     branches: [tmp/probe-mac-windows]
 permissions:
   contents: read
-  actions: read
 jobs:
   probe:
-    name: ${{ matrix.os }} ${{ matrix.part }}
+    name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: xcode-27, part: system }
+        os: [xcode-27, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: The system's own windows
-        if: matrix.part == 'system'
-        run: |
-          cat > all.sh <<'S'
-          part new new tabs,controls
-          part new new menus,scrollers
-          part new new ref
-          defaults write com.apple.universalaccess increaseContrast -bool true
-          killall universalaccessd cfprefsd; sleep 3
-          part new contrast colors
-          S
-          ./run.sh source all.sh
-      - name: Our window's structure
-        if: matrix.part == 'ours'
-        run: |
-          cat > all.sh <<'S'
-          part new new ours
-          for kind in none strip; do part new "mem-$kind" mem $kind; done
-          S
-          ./run.sh source all.sh
-      - name: Apple's own apps
-        if: false
-        timeout-minutes: 8
-        run: ./apple.sh
-      - name: Our real app
-        if: false
-        timeout-minutes: 9
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download 50753978461 -R "$GITHUB_REPOSITORY" -n flectar-mail-macos-arm64 -D dl
-          python3 app.py dl/flectar-mail-macos-arm64.zip
+      - run: bash run.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: probe-${{ matrix.os }}-${{ matrix.part }}
-          path: |
-            out
-            !out/mouse
+          name: titlebar-${{ matrix.os }}
+          path: out
