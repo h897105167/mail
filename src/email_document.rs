@@ -1,6 +1,6 @@
 //! Non-rendering email policies. Tokenization bounds work before recursive layout.
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 pub const MAX_HTML_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TAGS: usize = 20_000;
@@ -423,39 +423,55 @@ fn contains_ascii_case_insensitive(value: &str, needle: &[u8]) -> bool {
         .windows(needle.len())
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
-pub fn has_remote_images(html: &str) -> bool {
-    scan(
-        &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))],
-        false,
-        false,
-    )
-    .remote
+/// A message's HTML, read once for all that has to be known about it before
+/// it is laid out.
+pub struct ScannedHtml<'a> {
+    html: &'a str,
+    scan: Scan,
 }
-pub fn bounded_html(html: &str) -> (String, Option<String>) {
-    if html.len() > MAX_HTML_BYTES {
-        return ("<p>This message is too large to render. Use the original source or plain text view.</p>".into(), Some("Message exceeds the HTML size limit.".into()));
+
+impl<'a> ScannedHtml<'a> {
+    pub fn new(html: &'a str) -> Self {
+        let read = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
+        Self {
+            html,
+            scan: scan(read, false, true),
+        }
     }
-    let s = scan(html, false, true);
-    if s.excessive {
-        return (
-            format!(
-                "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
-                escape(&readable_fallback(&s.text))
-            ),
-            Some(if s.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
-        );
+
+    /// Whether it asks for images or styles from the web, for the banner
+    /// that offers to load them. What loads is up to the network provider.
+    pub fn has_remote_images(&self) -> bool {
+        self.scan.remote
     }
-    (html.into(), None)
+
+    /// Its text, for when it can't be laid out.
+    pub fn text(&self) -> String {
+        readable_fallback(&self.scan.text)
+    }
+
+    /// What to lay out, and a notice if that isn't the message as it came.
+    pub fn bounded(&self) -> (Cow<'a, str>, Option<String>) {
+        if self.html.len() > MAX_HTML_BYTES {
+            return ("<p>This message is too large to render. Use the original source or plain text view.</p>".into(), Some("Message exceeds the HTML size limit.".into()));
+        }
+        if self.scan.excessive {
+            return (
+                format!(
+                    "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
+                    escape(&self.text())
+                )
+                .into(),
+                Some(if self.scan.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
+            );
+        }
+        (self.html.into(), None)
+    }
 }
+
+/// The text of `html`.
 pub fn fallback(html: &str) -> String {
-    readable_fallback(
-        &scan(
-            &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))],
-            false,
-            true,
-        )
-        .text,
-    )
+    ScannedHtml::new(html).text()
 }
 
 pub fn export_html(html: &str, print: bool) -> String {
@@ -662,6 +678,12 @@ fn body_look(attributes: &[html5ever::Attribute]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn remote(html: &str) -> bool {
+        ScannedHtml::new(html).has_remote_images()
+    }
+    fn bounded(html: &str) -> (Cow<'_, str>, Option<String>) {
+        ScannedHtml::new(html).bounded()
+    }
     #[test]
     fn remote_checks_preserve_ascii_case_and_unicode_edges() {
         for value in [
@@ -711,25 +733,23 @@ mod tests {
     #[test]
     fn style_sheets_are_judged_whole() {
         // The tokenizer hands a sheet over a line at a time.
-        assert!(has_remote_images(
+        assert!(remote(
             "<style>\np { background: url(\n  https://test.dev/a.png) }\n</style><p>x</p>"
         ));
-        assert!(has_remote_images(
+        assert!(remote(
             "<style>\n@import\n  \"https://test.dev/a.css\";\n</style><p>x</p>"
         ));
-        assert!(!has_remote_images(
+        assert!(!remote(
             "<style>\np { color: red }\n</style><p>https://test.dev</p>"
         ));
         // A sheet left open runs to the end.
-        assert!(has_remote_images(
-            "<p>x</p><style>\n@import\n'//test.dev/a.css'"
-        ));
+        assert!(remote("<p>x</p><style>\n@import\n'//test.dev/a.css'"));
         let nested = format!(
             "<style>{}p{{color:red}}{}</style><p>x</p>",
             "@media screen {\n".repeat(70),
             "}\n".repeat(70)
         );
-        assert!(bounded_html(&nested).1.is_some());
+        assert!(bounded(&nested).1.is_some());
     }
     #[test]
     fn quoted_bodies_keep_the_body_and_its_styles_without_head_or_handlers() {
@@ -901,7 +921,7 @@ mod tests {
             "<html><head><style>{outlook_css}</style></head>\
              <body><ul><li>First item</li><li>Second item</li></ul></body></html>"
         );
-        let (bounded, notice) = bounded_html(&html);
+        let (bounded, notice) = bounded(&html);
         assert!(notice.is_none(), "{notice:?}");
         assert_eq!(bounded, html);
 
@@ -909,10 +929,10 @@ mod tests {
             "<html><head><style>{outlook_css} div {{ width: 100000000px; }}</style></head>\
              <body><ul><li>First item</li></ul><div>Oversized</div></body></html>"
         );
-        assert!(bounded_html(&excessive).1.is_some());
+        assert!(bounded(&excessive).1.is_some());
 
         let inline = "<p style='mso-list-id:1050416063'>List item</p>";
-        assert!(bounded_html(inline).1.is_none());
+        assert!(bounded(inline).1.is_none());
     }
 
     #[test]
@@ -921,7 +941,7 @@ mod tests {
             include_str!("../resources/test-emails/revolut-precision.html"),
             include_str!("../resources/test-emails/mailersend-precision.html"),
         ] {
-            let (bounded, notice) = bounded_html(html);
+            let (bounded, notice) = bounded(html);
             assert!(notice.is_none(), "{notice:?}");
             assert_eq!(bounded, html);
         }
@@ -930,7 +950,7 @@ mod tests {
             "\n ".repeat(500),
             "\n ".repeat(500)
         );
-        let (bounded, notice) = bounded_html(&html);
+        let (bounded, notice) = bounded(&html);
         assert!(notice.is_some());
         assert!(
             bounded.contains(">Visible recovery\n\n Second paragraph"),
@@ -943,7 +963,7 @@ mod tests {
     #[test]
     fn limits_and_export_policy() {
         let html = format!("{}text{}", "<div>".repeat(100), "</div>".repeat(100));
-        assert!(bounded_html(&html).1.is_some());
+        assert!(bounded(&html).1.is_some());
         let exported = export_html(
             "<meta http-equiv='refresh' content='0;url=https://evil.test'><p>Hello</p><script>bad()</script>",
             false,
@@ -951,21 +971,19 @@ mod tests {
         assert!(!exported.contains("refresh"));
         assert!(!exported.contains("bad()"));
         assert!(exported.contains("img-src data:"));
-        assert!(has_remote_images(
-            "<img src='&#104;ttps://example.com/a.png'>"
-        ));
-        assert!(!has_remote_images("<a href='https://example.com'>link</a>"));
+        assert!(remote("<img src='&#104;ttps://example.com/a.png'>"));
+        assert!(!remote("<a href='https://example.com'>link</a>"));
         let huge = "é".repeat(MAX_TEXT_BYTES);
         let result = scan(&huge, false, true);
         assert!(result.truncated);
         assert!(result.text.len() <= MAX_TEXT_BYTES);
-        assert!(bounded_html(&huge).1.unwrap().contains("display limit"));
+        assert!(bounded(&huge).1.unwrap().contains("display limit"));
         assert!(
-            bounded_html("<table><tr><td colspan='1000000'>Large span</td></tr></table>")
+            bounded("<table><tr><td colspan='1000000'>Large span</td></tr></table>")
                 .1
                 .is_some()
         );
-        assert!(bounded_html("<div style='display:grid;grid-template-columns:repeat(1000000,1px)'>Large grid</div>").1.is_some());
+        assert!(bounded("<div style='display:grid;grid-template-columns:repeat(1000000,1px)'>Large grid</div>").1.is_some());
         assert!(export_html("<p>Print</p>", true).contains("script-src 'sha256-"));
         assert!(
             !export_html("<body onload='steal()'><script>steal()</script>", true)

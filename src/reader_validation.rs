@@ -402,7 +402,12 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     draw("phone-message", 390, 844);
     draw("tablet", 768, 1024);
     draw("phone-landscape", 844, 390);
-    app.global::<EmailReader>().set_reader_mode(true);
+    let reader_mode = |on| {
+        app.global::<EmailReader>().set_reader_mode(on);
+        app.global::<EmailReader>()
+            .invoke_command("reader-mode".into());
+    };
+    reader_mode(true);
     app.global::<MessageColors>().set_preference("dark".into());
     app.set_theme_mode("dark".into());
     draw("reader-dark", 390, 844);
@@ -425,9 +430,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         );
         state.messages[0].body_pending = false;
     }
-    app.global::<EmailReader>().set_reader_mode(false);
+    reader_mode(false);
     render_current(&app, &state, runtime.handle()).unwrap();
     draw("html-before-reader", 1280, 900);
+    assert_eq!(app.global::<EmailReader>().get_items().row_count(), 0);
     let long_html_aspect = app.global::<ReaderUi>().get_email_content_aspect();
     assert!(
         long_html_aspect * app.global::<ReaderUi>().get_email_viewport_width()
@@ -474,7 +480,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         (app.global::<ReaderUi>().get_email_scroll_y() - above_end).abs() <= 1.0,
         "A find match near the end must not scroll past it"
     );
-    app.global::<EmailReader>().set_reader_mode(true);
+    reader_mode(true);
     draw("reader-long-html", 1280, 900);
     assert!(!app.global::<EmailReader>().get_body_pending());
     assert!(app.global::<EmailReader>().get_items().row_count() > 0);
@@ -508,7 +514,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             "Scrolling the reader body must leave its header in place"
         );
     }
-    app.global::<EmailReader>().set_reader_mode(false);
+    reader_mode(false);
     draw("html-after-reader", 1280, 900);
     pointer(1000.0, 550.0);
     key(slint::platform::Key::End.into(), true);
@@ -520,7 +526,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     );
     state.borrow_mut().messages[0].html = original_html;
     render_current(&app, &state, runtime.handle()).unwrap();
-    app.global::<EmailReader>().set_reader_mode(true);
+    reader_mode(true);
     app.global::<ReaderUi>().invoke_select_email_text();
     assert!(app.global::<ReaderUi>().get_has_selection());
     // Hydrated attachments must survive a body-rendering failure and remain
@@ -673,8 +679,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         !attachments.get_open(),
         "Escape must close a preview while its zoom editor is focused"
     );
-    // High-frequency scroll input updates the final position immediately,
-    // but raster work is deferred and coalesced into one timer callback.
+    // High-frequency scroll input updates the final position immediately.
+    // The first scroll past what is painted paints what it shows, so that no
+    // frame shows it blank, and the raster work of the ones that follow is
+    // deferred and coalesced into one timer callback.
     app.global::<ReaderUi>().set_remote_images_blocked(false);
     app.global::<ReaderUi>().set_text_mode(false);
     let html = format!(
@@ -696,19 +704,25 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let tiles_model = app.global::<ReaderUi>().get_email_tiles();
     let tiles_before = renderer.borrow().tile_count;
     let layouts_before = renderer.borrow().layout_count;
-    for y in [600.0, 1500.0, 3000.0] {
+    let scroll = |y: f32| {
         app.global::<ReaderUi>()
             .invoke_email_scroll(y, height as f32);
+    };
+    scroll(1500.0);
+    let tiles_shown = renderer.borrow().tile_count;
+    assert!(tiles_shown > tiles_before, "the scroll must not show blank");
+    for y in [2200.0, 3000.0, 6000.0] {
+        scroll(y);
     }
     assert_eq!(
         renderer.borrow().tile_count,
-        tiles_before,
-        "input must not rasterize synchronously"
+        tiles_shown,
+        "the input after it must not rasterize synchronously"
     );
     std::thread::sleep(Duration::from_millis(25));
     slint::platform::update_timers_and_animations();
-    assert!(renderer.borrow().tile_count > tiles_before);
-    assert!(renderer.borrow().tile_count <= tiles_before + 5);
+    assert!(renderer.borrow().tile_count > tiles_shown);
+    assert!(renderer.borrow().tile_count <= tiles_shown + 5);
     assert_eq!(renderer.borrow().layout_count, layouts_before);
     assert_eq!(
         app.global::<ReaderUi>().get_email_tiles(),
