@@ -328,7 +328,9 @@ fn spawn_conn_thread(
                     Command::Release(done) => {
                         // Serialized behind earlier work: never close a connection
                         // while a transaction or result is still using it.
-                        connection.take();
+                        if let Some(conn) = connection.take() {
+                            close_connection(conn, &path);
+                        }
                         let _ = done.send(());
                     }
                     Command::ReleaseMemory(done) => {
@@ -371,6 +373,24 @@ fn spawn_conn_thread(
         })
         .map_err(CoreError::Io)?;
     Ok(tx)
+}
+
+/// The longest log a closing connection leaves. SQLite copies a store's
+/// write-ahead log into its file once the log holds 1,000 pages, 4 MiB, and
+/// writes it from the start again. A log this long comes from a burst of mail
+/// or an update, and only closing the store's last connection removes it.
+const LONGEST_LOG_LEFT: u64 = 16 << 20;
+
+/// Close `conn`, a connection to the store at `path`, and leave the store's
+/// log. By default the last connection to close copies the log into the file,
+/// waiting for the disk three times, and with it everyone who waits for the
+/// store: a launch above all, for as long as the disk is busy with others.
+fn close_connection(conn: Connection, path: &Path) {
+    let log = std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len());
+    if log <= LONGEST_LOG_LEFT {
+        // A connection that refuses this closes the default way.
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    }
 }
 
 fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
@@ -634,6 +654,7 @@ fn prepare_store(
     // launch after an update that adds an index to a large table waits for
     // that table's statistics once.
     conn.execute_batch("PRAGMA optimize=0x10002;")?;
+    close_connection(conn, path);
     Ok(())
 }
 
@@ -1197,7 +1218,10 @@ mod slow_statement_tests {
 
 #[cfg(test)]
 mod connection_profile_tests {
-    use super::{Command, Damage, Db, StatisticsKeeper, StoreKind, refresh_statistics, statistics};
+    use super::{
+        Command, Damage, Db, LONGEST_LOG_LEFT, StatisticsKeeper, StoreKind, refresh_statistics,
+        repair, statistics,
+    };
     use rusqlite::Connection;
     use rusqlite::config::DbConfig;
     use std::time::Duration;
@@ -1257,11 +1281,12 @@ mod connection_profile_tests {
     async fn releasing_cache_memory_empties_caches_and_keeps_connections_open() {
         let temp = tempfile::tempdir().unwrap();
         let mail = Db::open(&temp.path().join("mail.db")).unwrap();
-        // About 1.5 MiB of rows, one per page, warms both caches.
+        // 4 MiB of rows, one per page, warm both caches. The reader maps the
+        // first 2 MiB of the file, and a cache holds only what isn't mapped.
         mail.write(|conn| {
             conn.execute_batch(
                 "CREATE TABLE cache_probe(body BLOB);
-                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 512)
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
                  INSERT INTO cache_probe SELECT randomblob(3000) FROM n;",
             )?;
             Ok(())
@@ -1286,7 +1311,7 @@ mod connection_profile_tests {
                 .all(|connection| connection.usage.cache_bytes < 64 << 10),
             "{released:?}"
         );
-        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 512 * 6_000);
+        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 1024 * 6_000);
 
         // Neither a closed connection nor an unopened store is opened again.
         mail.release_idle_connections().await.unwrap();
@@ -1296,6 +1321,50 @@ mod connection_profile_tests {
         files.release_cache_memory().await.unwrap();
         assert!(!files.is_open());
         assert!(!temp.path().join("files.db").exists());
+    }
+
+    /// Neither a launch nor a view that gives its store back waits for the
+    /// disk to take the log in, unless the log got long.
+    #[tokio::test]
+    async fn closing_connections_leaves_a_short_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let log = || std::fs::metadata(repair::beside(&path, "-wal")).map_or(0, |log| log.len());
+        let rows = |conn: &mut rusqlite::Connection| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM log_probe", [], |row| {
+                row.get::<_, i64>(0)
+            })?)
+        };
+        let fill = |rows: i64| {
+            move |conn: &mut rusqlite::Connection| {
+                conn.execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO log_probe SELECT randomblob(4000) FROM n",
+                    [rows],
+                )?;
+                Ok(())
+            }
+        };
+
+        let mail = Db::open(&path).unwrap();
+        mail.write(|conn| Ok(conn.execute_batch("CREATE TABLE log_probe(body BLOB)")?))
+            .await
+            .unwrap();
+        mail.write(fill(1)).await.unwrap();
+        mail.release_idle_connections().await.unwrap();
+        let left = log();
+        assert!(left > 0, "the view that closed left the log");
+        drop(mail);
+
+        let mail = Db::open(&path).unwrap();
+        assert!(log() >= left, "the launch left it too");
+        assert_eq!(mail.read(rows).await.unwrap(), 1);
+
+        mail.write(fill(5_000)).await.unwrap();
+        assert!(log() > LONGEST_LOG_LEFT);
+        mail.release_idle_connections().await.unwrap();
+        assert_eq!(log(), 0, "a long log goes with the last connection");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_001);
     }
 
     #[tokio::test]
