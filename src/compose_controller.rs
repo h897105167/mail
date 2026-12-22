@@ -458,17 +458,9 @@ pub(super) fn apply_rendered_compose_editor(ui: &ComposerUi<'_>, rendered: Rende
         })
         .collect::<Vec<_>>();
     let tile_count = tiles.len();
-    let retained = ui.get_editor_tiles();
-    let replaced_model = if let Some(model) = retained
-        .as_any()
-        .downcast_ref::<VecModel<ComposeEditorTile>>()
-    {
-        crate::reconcile_model_rows_by(model, tiles, |tile| tile.y.to_bits(), PartialEq::eq);
-        false
-    } else {
-        ui.set_editor_tiles(ModelRc::new(VecModel::from(tiles)));
-        true
-    };
+    let replaced_model = show_tiles(ui.get_editor_tiles(), tiles, |model| {
+        ui.set_editor_tiles(model);
+    });
     ui.set_editor_content_height(rendered.content_height);
     ui.set_editor_caret_x(rendered.caret_x);
     ui.set_editor_caret_y(rendered.caret_y);
@@ -485,6 +477,40 @@ pub(super) fn apply_rendered_compose_editor(ui: &ComposerUi<'_>, rendered: Rende
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
+}
+
+/// Shows `tiles` in the model a surface has. The ones that stayed as they were keep their rows, so
+/// Slint repaints only the others, which take the rows of tiles that are gone. No row is removed,
+/// as a row more or less makes a screen reader go through the whole window again; the ones left
+/// over are empty. A surface without a model takes it from `start`. Returns whether it did.
+pub(super) fn show_tiles(
+    shown: ModelRc<ComposeEditorTile>,
+    mut tiles: Vec<ComposeEditorTile>,
+    start: impl FnOnce(ModelRc<ComposeEditorTile>),
+) -> bool {
+    let Some(rows) = shown.as_any().downcast_ref::<VecModel<ComposeEditorTile>>() else {
+        start(ModelRc::new(VecModel::from(tiles)));
+        return true;
+    };
+    let mut free = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let same = |tile: &ComposeEditorTile| tile.y == row.y && row.height > 0.0;
+        match tiles.iter().position(same).map(|at| tiles.swap_remove(at)) {
+            Some(tile) if tile != row => rows.set_row_data(index, tile),
+            Some(_) => {}
+            None => free.push((index, row)),
+        }
+    }
+    for (index, row) in free {
+        let tile = tiles.pop().unwrap_or_default();
+        if tile != row {
+            rows.set_row_data(index, tile);
+        }
+    }
+    if !tiles.is_empty() {
+        rows.extend(tiles);
+    }
+    false
 }
 
 pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
@@ -673,6 +699,35 @@ mod tests {
             name: (!name.is_empty()).then(|| name.to_owned()),
             email: email.to_owned(),
         }
+    }
+
+    #[test]
+    fn scrolling_reuses_the_rows_of_the_tiles_it_leaves() {
+        let tile = |line: usize| ComposeEditorTile {
+            image: Image::from_rgba8_premultiplied(slint::SharedPixelBuffer::new(1, 1)),
+            y: line as f32 * 36.0,
+            height: 36.0,
+        };
+        let model = ModelRc::new(VecModel::default());
+        let show = |tiles: &[ComposeEditorTile]| {
+            assert!(!show_tiles(model.clone(), tiles.to_vec(), |_| panic!(
+                "the model is kept"
+            )));
+            let rows = model.iter().collect::<Vec<_>>();
+            let shown = rows.iter().filter(|row| row.height > 0.0);
+            assert_eq!(shown.count(), tiles.len());
+            assert!(tiles.iter().all(|tile| rows.contains(tile)));
+            rows
+        };
+        let tiles = (0..9).map(tile).collect::<Vec<_>>();
+        let top = show(&tiles[..6]);
+        let scrolled = show(&tiles[2..8]);
+        assert_eq!(scrolled[2..], top[2..], "tiles still shown stay in place");
+        assert_eq!(scrolled.len(), 6);
+        // Fewer tiles leave empty rows, and the first tile isn't taken for one.
+        assert_eq!(show(&tiles[7..]).len(), 6);
+        assert_eq!(show(&tiles[..3]).len(), 6);
+        assert_eq!(show(&tiles).len(), 9);
     }
 
     fn identity(email: &str, primary: bool, provider_default: bool) -> SenderIdentity {

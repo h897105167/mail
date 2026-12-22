@@ -2070,7 +2070,7 @@ fn set_tile_height(
     }
 }
 
-fn desired_tile_range(
+pub(crate) fn desired_tile_range(
     scroll_y: f32,
     viewport_height: f32,
     content_height: f32,
