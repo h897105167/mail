@@ -1,13 +1,14 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
 import { SenderPicker } from "search-picker.slint";
 import { FontPicker, InstalledFonts } from "font-picker.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
+import { MenuCommands } from "../shortcuts.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { LayoutMetrics } from "../design-system.slint";
@@ -364,6 +365,17 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "format" {
+            root.apply-format(MenuCommands.argument);
+        } else if MenuCommands.command == "fonts" {
+            root.open-font-picker();
+        } else if MenuCommands.command == "send" && root.can-send {
+            root.submit(true);
+        }
+    }
+
     // Asks for the selected image's alt text.
     function edit-layout-html() {
         root.layout-selection-start = root.selection-start;
@@ -428,6 +440,15 @@ export component EmailComposer inherits Rectangle {
         } else {
             root.request-close();
         }
+    }
+
+    function open-font-picker() {
+        root.font-selection-start = root.selection-start;
+        root.font-selection-end = root.selection-end;
+        InstalledFonts.query = "";
+        InstalledFonts.current = root.active-family;
+        InstalledFonts.search("");
+        root.font-picker-open = true;
     }
 
     // Leaves the font picker without a font, back at the text it was for.
@@ -730,14 +751,7 @@ export component EmailComposer inherits Rectangle {
             apply-format(kind) => { root.apply-format(kind); }
             insert-image => { root.insert-images(); }
             open-templates => { root.templates-open = true; }
-            choose-installed-font => {
-                root.font-selection-start = root.selection-start;
-                root.font-selection-end = root.selection-end;
-                InstalledFonts.query = "";
-                InstalledFonts.current = root.active-family;
-                InstalledFonts.search("");
-                root.font-picker-open = true;
-            }
+            choose-installed-font => { root.open-font-picker(); }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
             ai-prompts: root.ai-prompts;
