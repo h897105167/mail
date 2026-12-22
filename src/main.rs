@@ -200,6 +200,7 @@ mod tall_surface_tests;
 mod text_links;
 mod text_size;
 mod theme;
+mod tile_rows;
 mod translation;
 mod tray;
 mod ui_dispatch;
@@ -9709,7 +9710,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
         if renderer.borrow_mut().release_caches(until) {
             let tiles = renderer.borrow().retained_tiles();
-            mail_render_projection::retain_email_tiles(&ReaderRef::main(&app), tiles);
+            mail_render_projection::show_email_tiles(&ReaderRef::main(&app), tiles);
         }
         if let Ok(mut state) = state.try_borrow_mut() {
             state.kept.release_caches(until);
