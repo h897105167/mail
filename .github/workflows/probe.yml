@@ -4,6 +4,7 @@ on:
     branches: [tmp/probe-mac-windows]
 permissions:
   contents: read
+  actions: read
 jobs:
   probe:
     name: ${{ matrix.os }} ${{ matrix.part }}
@@ -41,9 +42,17 @@ jobs:
           S
           ./run.sh source all.sh
       - name: Apple's own apps
-        if: always() && matrix.part == 'system'
+        if: false
         timeout-minutes: 8
         run: ./apple.sh
+      - name: Our real app
+        if: always() && matrix.part == 'ours'
+        timeout-minutes: 9
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50753978461 -R "$GITHUB_REPOSITORY" -n flectar-mail-macos-arm64 -D dl
+          python3 app.py dl/flectar-mail-macos-arm64.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

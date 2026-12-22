@@ -244,7 +244,8 @@ final class Bar: NSObject, NSToolbarDelegate {
 @MainActor enum Held {
     static let bar = Bar()
     static var keep: [Any] = []
-    static }
+    static let menuTarget = Menus()
+}
 
 @MainActor func reference(_ title: String, at origin: NSPoint, size: NSSize = NSSize(width: 1000, height: 600),
                           toolbar: Bool = true) -> (NSWindow, SidebarVC, ListVC) {
