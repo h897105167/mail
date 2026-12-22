@@ -36,10 +36,16 @@ a fractional display scale such as 125% or 150% a part mostly ends within a
 pixel. A line in the rest of that pixel was painted over, so separators beside a
 list, a label or a text field lost pieces in CPU mode.
 
+## Shapes blended twice
+
+The parts to repaint may overlap. The renderer drew a `Path` into each of them,
+so its smooth edges were blended twice where two parts overlap. The outline of a
+tab and the caret of a tooltip came out darker there until the next repaint.
+
 ## Sources and adaptation
 
 `crates/i-slint-renderer-software` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus four patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus five patches.
 
 `0001-scaled-picture-edges.patch` backports slint-ui/slint#14646 at
 `dc3c9f969ba3a2512da0a06ed43de0dc6cb507f1`, which upstream hasn't merged yet.
@@ -67,6 +73,9 @@ the pixels stay the same. Slint 1.20 blends such rows with SIMD instructions
 part to repaint, for displays that take only aligned areas. It now does so as
 well when the part ends within a pixel.
 
+`0005-blend-shapes-once.patch` is ours. It draws a `Path` along the lines that
+the parts cover together, as the renderer does with everything else.
+
 Slint 1.19.0 also panicked on a rounded `Clip` far out of view or taller than
 32767 physical pixels, so Flectar Mail's CPU mode, the default, crashed on long
 messages and threads. Slint 1.19.1 has that fix, and the patch this directory
@@ -88,8 +97,8 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 When a Slint release draws the edges of scaled pictures, keeps SVG renderings
-between frames, blends faded pictures in bulk and repaints whole pixels, remove
-the vendored crate, this directory, the three manifest patches, the root
+between frames, blends faded pictures in bulk, repaints whole pixels and blends
+shapes once, remove the vendored crate, this directory, the three manifest patches, the root
 workspace exclusion, the `.gitignore` and `.gitattributes` entries, the verifier,
 its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`, and keep the regression tests.
