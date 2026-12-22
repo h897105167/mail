@@ -1,0 +1,83 @@
+import { MotionSettings } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+
+// A bar of a scroll view as AppKit draws it. Over the content it is a slim
+// round knob with nothing under it. Once the pointer has been on the bar the
+// knob is wider and stands in a track, until the bar hides. A bar that stays
+// in view stands in a track of its own beside the content.
+export component ScrollBarFace inherits Rectangle {
+    in property <bool> horizontal;
+    in property <bool> enabled;
+    in property <bool> shown;
+    in property <bool> fixed;
+    in property <bool> hovered;
+    in property <bool> thumb-hovered;
+    in property <bool> pressed;
+    in property <bool> used;
+    in property <length> thumb-start;
+    in property <length> thumb-length;
+    out property <length> end-inset: 2px;
+    out property <length> least-thumb: 22px;
+    out property <float> most-thumb: 1;
+    out property <duration> linger: 500ms;
+    out property <bool> greets: true;
+    out property <bool> wakes: false;
+    out property <bool> jumps: false;
+    out property <bool> fingers: false;
+
+    // It is there at once and fades away.
+    opacity: root.shown ? 1 : 0;
+    animate opacity {
+        duration: root.shown || !MotionSettings.enabled ? 0ms : 250ms;
+        easing: ease-in-out;
+    }
+
+    private property <bool> wide: root.fixed || root.used;
+    private property <length> across: root.fixed ? 8px : root.used ? 11px : 7px;
+    animate across { duration: 250ms; easing: ease-in-out; enabled: MotionSettings.movement && root.shown && !root.fixed; }
+    private property <length> outer: root.fixed ? 3px : 2px;
+
+    // The track, with a hairline along each of its sides.
+    Rectangle {
+        opacity: root.wide ? 1 : 0;
+        animate opacity { duration: root.shown && MotionSettings.enabled && !root.fixed ? 250ms : 0ms; easing: ease-in-out; }
+        background: root.fixed ? Apple.scroll-track : Apple.scroll-track-over;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.horizontal ? parent.width : 1px;
+            height: root.horizontal ? 1px : parent.height;
+            background: root.fixed ? Apple.scroll-track-edge : Apple.scroll-track-edge-over;
+        }
+
+        Rectangle {
+            x: parent.width - self.width;
+            y: parent.height - self.height;
+            width: root.horizontal ? parent.width : 1px;
+            height: root.horizontal ? 1px : parent.height;
+            background: root.fixed ? Apple.scroll-track-edge : Apple.scroll-track-edge-over;
+        }
+    }
+
+    // A faint ring parts the knob from content of its own color.
+    Rectangle {
+        x: root.horizontal ? root.thumb-start - 1px : parent.width - root.outer - root.across - 1px;
+        y: root.horizontal ? parent.height - root.outer - root.across - 1px : root.thumb-start - 1px;
+        width: (root.horizontal ? root.thumb-length : root.across) + 2px;
+        height: (root.horizontal ? root.across : root.thumb-length) + 2px;
+        border-radius: min(self.width, self.height) / 2;
+        border-width: root.fixed ? 0px : 1px;
+        border-color: Apple.scroll-knob-ring;
+
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: min(self.width, self.height) / 2;
+            background: root.fixed && !root.hovered ? Apple.scroll-knob-quiet
+                : root.fixed ? Apple.scroll-knob-fixed : Apple.scroll-knob;
+        }
+    }
+}

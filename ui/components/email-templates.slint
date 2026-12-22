@@ -1,4 +1,5 @@
-import { ListView, VerticalBox } from "std-widgets.slint";
+import { VerticalBox } from "std-widgets.slint";
+import { ListView } from "../scroll-view.slint";
 import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
@@ -6,7 +7,7 @@ import { IconButton, LineEdit, TextEdit } from "controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 
 export component EmailTemplates inherits Rectangle {
     in-out property <bool> open: false;
@@ -212,7 +213,10 @@ export component EmailTemplates inherits Rectangle {
                     horizontal-scrollbar-policy: always-off;
                     mouse-drag-pan-enabled: root.compact;
 
-                    for template[index] in root.templates : Rectangle {
+                    for template[index] in root.templates : PressSurface {
+                        pressed: template-hit.pressed;
+                        press-x: template-hit.pressed-x;
+                        press-y: template-hit.pressed-y;
                         width: max(0px, templates-list.visible-width - 12px);
                         height: template-detail.y + template-detail.height + 12px;
                         border-radius: LayoutMetrics.corner-base * 0.7;

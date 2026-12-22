@@ -288,6 +288,9 @@ export global SidebarMetrics {
     // A look whose panel has a head over the sidebar says how tall the head
     // is: the sidebar starts under it.
     out property <length> head-room: 0px;
+    // A workspace paints its own ground under its sidebar. A look whose
+    // sidebar shows what is behind the workspaces has that ground clear.
+    out property <bool> see-through: false;
     out property <length> search-height: LayoutMetrics.small-control-height;
     // Where a row's icon starts, and its label after the icon.
     out property <length> icon-left: 22px;
@@ -400,6 +403,10 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 32px;
     out property <length> new-tab-corner-inset: 2px;
     out property <length> new-tab-gap: 0px;
+    // The tabs start after the profile switcher. A look whose sidebar reaches
+    // the window's top has them start beside it, and says where it ends.
+    out property <bool> beside-sidebar: false;
+    out property <length> sidebar-end: 0px;
     // The profile switcher before the tabs is a dense row's control.
     out property <length> profile-height: LayoutMetrics.small-control-height;
     // The strip is a darker shade of the sidebar's tint.
@@ -609,4 +616,6 @@ export global ControlMetrics {
     // stands on it.
     out property <bool> accent-menu-highlight: false;
     out property <color> menu-highlight-ink: #ffffff;
+    // How much room a scroll view's bar takes across.
+    out property <length> scroll-bar-size: 14px;
 }

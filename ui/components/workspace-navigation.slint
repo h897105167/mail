@@ -172,6 +172,9 @@ component CompactProductNavItem inherits CompactNavItemFace {
     callback clicked;
 
     hovered: nav-hit.has-hover;
+    pressed: nav-hit.pressed;
+    press-x: nav-hit.pressed-x;
+    press-y: nav-hit.pressed-y;
 
     // Make the complete navigation item interactive, including the space
     // around its indicator and label.
@@ -648,9 +651,12 @@ export component WindowTopBar inherits TabStripSurface {
     // The pill follows the leading window controls, and the tabs the pill.
     private property <length> pill-x: max(8px, WindowChrome.leading-width);
     // The first tab stands 8px from the pill, about the pill's own inset from
-    // the bar's edges; its foot curves out below the pill's end. Tabs start
-    // and end on whole pixels, so their borders stay sharp.
-    private property <length> tabs-x: ((profile-pill.x + profile-pill.width) / 1px).ceil() * 1px + 8px;
+    // the bar's edges; its foot curves out below the pill's end. Beside a
+    // sidebar that reaches the window's top it stands as far from that. Tabs
+    // start and end on whole pixels, so their borders stay sharp.
+    private property <length> tabs-x: ((TabStripMetrics.beside-sidebar
+        ? max(profile-pill.x + profile-pill.width, TabStripMetrics.sidebar-end)
+        : profile-pill.x + profile-pill.width) / 1px).ceil() * 1px + 8px;
     private property <length> trailing: WindowChrome.trailing-width + 8px;
     private property <int> count: TabsUi.rows.length;
     // Tabs share the room up to the new-tab button. In the integrated frame

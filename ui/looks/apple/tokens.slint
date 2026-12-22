@@ -63,6 +63,28 @@ export global LayoutMetrics {
     out property <length> focus-ring-width: 3px;
 }
 
+// The main window's sidebar, which fills the window's edge from its top to its
+// bottom, as a Mac's does. On a Mac the app has AppKit draw its own sidebar
+// behind the window and says so here (src/look/apple.rs), and the look leaves
+// the window clear where the sidebar is. Anywhere else the look paints it.
+export global SidebarMaterial {
+    in property <bool> live;
+    // How far AppKit's sidebar keeps from the window's edges: macOS 26 draws
+    // a panel that floats.
+    in property <length> margin;
+    // Where the sidebar starts and how much of the window it takes, which is
+    // nothing while none shows. The slot around the workspaces
+    // (switcher.slint) and the open one's sidebar (sidebar-surface.slint) say
+    // so as they move.
+    in-out property <bool> compact;
+    in-out property <length> start;
+    in-out property <length> pane-width;
+    out property <length> width: root.compact ? 0px : root.pane-width;
+    out property <bool> shown: root.width > 0px;
+    // AppKit draws its sidebar in the app's appearance.
+    out property <bool> dark: Apple.dark;
+}
+
 // Apple's system colors for the light and the dark appearance (apple.slint).
 // Palette.color-scheme is set by each window's theme setting, so all
 // consumers update together when the user changes appearance.
@@ -96,13 +118,14 @@ export global AppTheme {
     out property <color> dark-text: Apple.label-on-dark;
 
     // The window is its content, textBackgroundColor, with the sidebar beside
-    // it in windowBackgroundColor. A card is a grouped form's box:
-    // quaternarySystemFill on the content.
+    // it: clear in a pointer layout, where its pane draws what it is on
+    // (sidebar-surface.slint), and windowBackgroundColor in a phone's drawer.
+    // A card is a grouped form's box: quaternarySystemFill on the content.
     out property <color> page-bg: Apple.content;
     out property <color> surface: Apple.content;
     out property <color> surface-raised: Apple.quaternary-fill-on-content;
     out property <color> sidebar-tint: Apple.window;
-    out property <color> sidebar-bg: root.sidebar-tint;
+    out property <color> sidebar-bg: SidebarMaterial.shown ? transparent : root.sidebar-tint;
     // quaternarySystemFill, tertiarySystemFill and secondarySystemFill on the
     // content: what rows and quiet buttons show at rest, under the pointer
     // and pressed in.
@@ -211,14 +234,17 @@ export global SidebarMetrics {
     // A sidebar's main button and what stands under it keep this far from
     // the pane's edges, as the rows do.
     out property <length> action-inset: LayoutMetrics.sidebar-inset;
-    // In a pointer layout the sidebar is a panel that floats on the
-    // window's ground, this far from its pane's edges, as a Mac's does.
+    // In a pointer layout the sidebar is laid out in a panel, this far from
+    // its pane's edges.
     out property <bool> floating: true;
-    out property <length> panel-margin: 8px;
-    // The panel has the destinations in its head (switcher.slint), which
-    // end 32 px into it. The sidebar starts 26 px in, so that its content
+    out property <length> panel-margin: SidebarMaterial.margin;
+    // The panel has the destinations in its head (switcher.slint), which end
+    // 40 px under the pane's top. The sidebar's content
     // (LayoutMetrics.sidebar-action-top) stands 8 px under them.
-    out property <length> head-room: 26px;
+    out property <length> head-room: 34px - root.panel-margin;
+    // The window's own ground shows in a sidebar, so no workspace paints one
+    // under its own.
+    out property <bool> see-through: true;
     out property <length> search-height: LayoutMetrics.control-height;
     // Where a row's icon starts, after the gutter that holds a folder's
     // disclosure arrow, and its label after the icon.
@@ -228,8 +254,8 @@ export global SidebarMetrics {
     out property <length> row-gap: 0px;
     // The weight of a row's label while the row isn't the selected one.
     out property <int> label-weight: 400;
-    // The chosen row's label keeps its weight: the row's fill marks it.
-    out property <int> selected-label-weight: 400;
+    // The chosen row's label is semibold.
+    out property <int> selected-label-weight: 600;
     // Icons are outline drawings in the text color, and in the accent on the
     // selected row. The sidebar icons setting doesn't apply.
     out property <bool> plain-icons: true;
@@ -271,12 +297,13 @@ export global RailMetrics {
     // The others' icons are in the text color. The current destination's
     // fill is the part's to draw.
     out property <bool> quiet-selection: true;
-    // The rail stands on the window's ground, which the sidebar's panel
-    // floats on beside it.
+    // The rail stands on the window's ground.
     out property <bool> on-page: true;
-    // What a rail on the window stands on.
-    out property <color> ground: AppTheme.page-bg;
-    // Beside a sidebar that floats, the rail ends without a line.
+    // That ground is clear while AppKit's sidebar shows through it. What the
+    // sidebar leaves of the window has the content's color then, drawn in the
+    // slot around the workspaces and on the tab strip.
+    out property <color> ground: SidebarMaterial.live && SidebarMaterial.shown ? transparent : AppTheme.page-bg;
+    // The rail ends without a line.
     out property <bool> divider: false;
     out property <length> padding-top: 8px;
     out property <length> padding-bottom: 10px;
@@ -341,13 +368,17 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 28px;
     out property <length> new-tab-corner-inset: LayoutMetrics.corner-radius - root.new-tab-height / 2;
     out property <length> new-tab-gap: 4px;
+    // The sidebar reaches the window's top, with the window's buttons and the
+    // profile switcher in it, and the tabs start beside it.
+    out property <bool> beside-sidebar: true;
+    out property <length> sidebar-end: SidebarMaterial.shown ? SidebarMaterial.start + SidebarMaterial.width : 0px;
     // The profile switcher before the tabs is a capsule of glass, as tall as
     // the tabs' track and the new-tab button.
     out property <length> profile-height: root.new-tab-height;
     // The strip is the window itself: a Mac's bar has no fill and no line of
     // its own, and what is in it floats over the window.
     out property <bool> on-page: true;
-    out property <color> ground: AppTheme.page-bg;
+    out property <color> ground: RailMetrics.ground;
     out property <length> border-width: 0px;
     // The tabs stand in their track (tabs.slint), so the fill under the
     // pointer and the rule between two tabs are the washes that show on it:
@@ -550,4 +581,6 @@ export global ControlMetrics {
     // as a Mac's menus highlight.
     out property <bool> accent-menu-highlight: true;
     out property <color> menu-highlight-ink: #ffffff;
+    // How much room a scroll view's bar takes across.
+    out property <length> scroll-bar-size: 16px;
 }

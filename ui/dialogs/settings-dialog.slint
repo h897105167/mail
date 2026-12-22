@@ -22,7 +22,8 @@ import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
-import { AboutSlint, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -1949,10 +1950,11 @@ export component SettingsDialog inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            // A look's own layer shows under the strip (TabStripMetrics.layered),
-            // around the cards of a page, which are on its content layer
-            // (TabStripMetrics.content).
-            background: TabStripMetrics.layered ? transparent : root.page-bg;
+            // What a look has behind the workspaces shows in the sidebar
+            // (SidebarMetrics.see-through), and a layer of its own under the
+            // strip (TabStripMetrics.layered) around the cards of a page too,
+            // which are on its content layer (TabStripMetrics.content).
+            background: SidebarMetrics.see-through ? transparent : root.page-bg;
 
             HorizontalBox {
                 x: 0px;

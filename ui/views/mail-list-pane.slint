@@ -1,5 +1,6 @@
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
-import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ListView, ScrollView } from "../scroll-view.slint";
 import { EmailRow, ListAttachment, MailAttachments, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { MailDragSource } from "../components/mail-drag-source.slint";
@@ -34,7 +35,7 @@ import { WholeListUi } from "../whole-list.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { SnoozeUi } from "../dialogs/when-dialog.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
-import { Icons, ListRowSurface } from "../look.slint";
+import { Icons, ListRowSurface, PressSurface } from "../look.slint";
 import { ListHeadSlot } from "../look-parts.slint";
 
 // A chip on a message-list row that acts on what it shows instead of
@@ -213,7 +214,7 @@ component MailListAttachmentChip inherits MailListChip {
     }
 }
 
-component MailGroupHeader inherits Rectangle {
+component MailGroupHeader inherits PressSurface {
     in property <string> title;
     in property <string> group-key;
     in property <int> message-count;
@@ -227,6 +228,9 @@ component MailGroupHeader inherits Rectangle {
     callback toggled(string);
 
     forward-focus: header-keyboard;
+    pressed: header-hit.pressed;
+    press-x: header-hit.pressed-x;
+    press-y: header-hit.pressed-y;
     background: header-hit.has-hover ? root.hover-color : root.surface;
     border-width: header-keyboard.focus-visible ? 2px : 0px;
     border-color: root.focus-color;
@@ -1489,7 +1493,10 @@ export component MailListPane inherits FocusScope {
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;
 
-                            mail-row := Rectangle {
+                            mail-row := PressSurface {
+                                pressed: row-hit.pressed;
+                                press-x: row-hit.pressed-x;
+                                press-y: row-hit.pressed-y;
                                 y: index == 0 ? root.bars-room : 0px;
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;

@@ -1,7 +1,8 @@
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
-import { HorizontalBox, VerticalBox, ListView, ScrollView } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -18,7 +19,7 @@ import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
-import { Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 import { FileDay, FileWords } from "../file-words.slint";
 
 export struct FileRow {
@@ -424,10 +425,11 @@ export component FilesView inherits Rectangle {
     private property <bool> executable;
     private property <bool> subscribed;
     private property <FileRow> selected-row: FilesUi.selected >= 0 && FilesUi.selected < FilesUi.rows.length ? FilesUi.rows[FilesUi.selected] : {name: ""};
-    // A look's own layer shows under the strip (TabStripMetrics.layered): in
-    // the sidebar, in the list's bars and around what the detail shows. The
-    // list has its own ground below its bars.
-    background: TabStripMetrics.layered ? transparent : AppTheme.surface;
+    // What a look has behind the workspaces shows in the sidebar
+    // (SidebarMetrics.see-through), and a layer of its own under the strip
+    // (TabStripMetrics.layered) in the list's bars and around what the detail
+    // shows too. The list has its own ground below its bars.
+    background: SidebarMetrics.see-through ? transparent : AppTheme.surface;
     forward-focus: files-focus;
     files-focus := FocusScope {
         width: parent.width; height: parent.height;
@@ -623,7 +625,10 @@ export component FilesView inherits Rectangle {
                     for row[index] in FilesUi.rows : Rectangle {
                         height: (index == 0 ? root.bars-room : 0px) + file-row.height
                             + (index == FilesUi.rows.length - 1 ? root.list-bottom-room : 0px);
-                    file-row := Rectangle {
+                    file-row := PressSurface {
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
                         y: index == 0 ? root.bars-room : 0px;
                         x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
                         HorizontalBox {

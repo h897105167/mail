@@ -2,8 +2,8 @@ import { Apple } from "apple.slint";
 
 // One shape of the Apple-style look's glass (docs/design-system.md, Looks):
 // the material, the hairline around it, the rim inside that and the shadow
-// under it. A toolbar's capsules, its round buttons and a sidebar's panel
-// are made of it. Content never is.
+// under it. A toolbar's capsules and its round buttons are made of it.
+// Content never is.
 export component Glass inherits Rectangle {
     in property <length> radius: self.height / 2;
     in property <brush> material: Apple.glass;

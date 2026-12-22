@@ -1,7 +1,7 @@
 // The Material look's values: the sizes of things and the colors, from
 // Material 3's own (docs/design-system.md, Looks). Controls and views read
 // them from ui/design-system.slint.
-import { M3 } from "m3.slint";
+import { M3, MaterialSchemes } from "m3.slint";
 
 // One geometry contract for every workspace, in Material 3's measures:
 // controls 40 px tall, and 48 px under a finger, 24 px icons, an 80 px
@@ -14,7 +14,7 @@ export global LayoutMetrics {
     out property <length> detail-pane-min-width: 300px;
     out property <length> pane-resize-hit-width: 9px;
     out property <length> pane-resize-keyboard-step: 16px;
-    out property <length> compact-navigation-height: 80px;
+    out property <length> compact-navigation-height: 64px;
     out property <length> compact-header-height: 64px;
     out property <length> touch-target: 48px;
     out property <length> desktop-icon-button-size: medium-control-height;
@@ -86,21 +86,22 @@ export global AppTheme {
 
     // Both schemes are exposed for message appearance independent of the UI:
     // a message's paper, its text and its links.
-    out property <color> light-primary: #6750a4;
-    out property <color> dark-primary: #6750a4;
-    out property <color> light-surface: #fef7ff;
-    out property <color> dark-surface: #211f26;
-    out property <color> light-text: #1d1b20;
-    out property <color> dark-text: #e6e0e9;
+    // `MessageColors` makes the dark one's links lighter itself.
+    out property <color> light-primary: MaterialSchemes.light.primary;
+    out property <color> dark-primary: MaterialSchemes.light.primary;
+    out property <color> light-surface: MaterialSchemes.light.surface;
+    out property <color> dark-surface: MaterialSchemes.dark.surface;
+    out property <color> light-text: MaterialSchemes.light.on-surface;
+    out property <color> dark-text: MaterialSchemes.dark.on-surface;
 
-    // The window is the tinted one of the two surfaces the app stands on,
-    // and the layer its content is on the other: SurfaceContainer under
-    // Surface in the light theme, Surface under SurfaceContainer in the dark.
+    // What holds the app's navigation is SurfaceContainer and what holds its
+    // content is Surface, in both themes, as NavigationBarTokens and
+    // ListTokens have it: in the dark theme the content is the darker one.
     // What the app calls its raised surface, the reader's pane, is the
-    // window's tint too, so that a message's card stands on it as a filled
-    // card does.
-    out property <color> page-bg: dark ? M3.surface : M3.surface-container;
-    out property <color> surface: dark ? M3.surface-container : M3.surface;
+    // navigation's tint too, so that a message's card stands on it as a
+    // filled card does.
+    out property <color> page-bg: M3.surface-container;
+    out property <color> surface: M3.surface;
     out property <color> surface-raised: root.page-bg;
     out property <color> sidebar-tint: root.page-bg;
     out property <color> sidebar-bg: root.page-bg;
@@ -215,6 +216,9 @@ export global SidebarMetrics {
     // A look whose panel has a head over the sidebar says how tall the head
     // is: the sidebar starts under it.
     out property <length> head-room: 0px;
+    // A workspace paints its own ground under its sidebar. A look whose
+    // sidebar shows what is behind the workspaces has that ground clear.
+    out property <bool> see-through: false;
     out property <length> search-height: LayoutMetrics.medium-control-height;
     // Where a row's icon starts, and its label after the icon: 16 px in, and
     // 12 px after the 24 px icon.
@@ -336,6 +340,10 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 32px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 4px;
+    // The tabs start after the profile switcher. A look whose sidebar reaches
+    // the window's top has them start beside it, and says where it ends.
+    out property <bool> beside-sidebar: false;
+    out property <length> sidebar-end: 0px;
     // The profile switcher before the tabs is a chip, 32 px tall
     // (FilterChipTokens.ContainerHeight).
     out property <length> profile-height: LayoutMetrics.small-control-height;
@@ -554,4 +562,7 @@ export global ControlMetrics {
     // stands on it.
     out property <bool> accent-menu-highlight: false;
     out property <color> menu-highlight-ink: #ffffff;
+    // How much room a scroll view's bar takes across: its 8 px thumb with
+    // 2 px each side.
+    out property <length> scroll-bar-size: 12px;
 }

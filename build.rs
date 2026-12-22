@@ -30,6 +30,9 @@ fn main() {
         // The build's look stands on a material the system draws behind the
         // window: the Windows-style look, on Windows.
         system_material: { all(feature = "look-windows", target_os = "windows") },
+        // The build's look draws with the colors the system makes from the
+        // user's wallpaper: the Material look, on Android.
+        wallpaper_colors: { all(feature = "look-material", target_os = "android") },
         // The build's look is Flectar Mail's own, ui/looks/flectar: no
         // feature names another.
         look_flectar: {
