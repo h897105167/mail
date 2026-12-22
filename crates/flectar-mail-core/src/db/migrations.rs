@@ -136,6 +136,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
     Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
     Migration::TableRebuild(include_str!("migrations/111_device_sign_in.sql")),
+    Migration::Plain(include_str!("migrations/112_folder_mail_rights.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
