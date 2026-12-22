@@ -253,6 +253,50 @@ final class Hides2: NSObject, NSWindowDelegate {
     }
 }
 
+/// What the toolbar does to the sizes a window reports and keeps.
+@MainActor func sizes() async {
+    func say(_ c: Case, _ when: String) {
+        let w = c.w
+        log("  \(when): frame \(Int(w.frame.minX)),\(Int(w.frame.minY)) \(w.frame.width)x\(w.frame.height) | content view \(c.content.frame) | contentRect for the frame \(w.contentRect(forFrameRect: w.frame).size) | frame for 700x420 \(w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 700, height: 420)).size) | min \(w.minSize) content min \(w.contentMinSize)")
+    }
+    for with in [false, true] {
+        let c = Case("sizes, \(with ? "with" : "without") the toolbar")
+        say(c, "created")
+        c.w.contentMinSize = NSSize(width: 360, height: 300)
+        if with {
+            c.toolbar(.unified)
+            say(c, "toolbar set, not shown")
+            log("  read at once: \(c.where_())")
+            c.w.layoutIfNeeded()
+            log("  after layoutIfNeeded: \(c.where_())")
+        }
+        await c.show()
+        say(c, "shown")
+        c.w.setContentSize(NSSize(width: 650, height: 400)); say(c, "setContentSize 650x400")
+        c.w.setContentSize(NSSize(width: 700, height: 420)); say(c, "setContentSize 700x420")
+        // drag the lower right corner far up and left
+        let corner = c.point(c.w.frame.width - 3, c.w.frame.height - 3)
+        post(.mouseMoved, corner); await pause(150)
+        post(.leftMouseDown, corner); await pause(80)
+        for i in 1...12 { post(.leftMouseDragged, CGPoint(x: corner.x - CGFloat(i * 40), y: corner.y - CGFloat(i * 30))); await pause(25) }
+        post(.leftMouseUp, CGPoint(x: corner.x - 480, y: corner.y - 360)); await pause(300)
+        say(c, "dragged as small as it goes")
+        c.w.setContentSize(NSSize(width: 700, height: 420))
+        if with {
+            c.w.toolbar = nil; say(c, "toolbar taken away while shown")
+            log("  read at once: \(c.where_())")
+            c.toolbar(.unified); say(c, "toolbar set while shown")
+            log("  read at once: \(c.where_())")
+            c.w.layoutIfNeeded()
+            log("  after layoutIfNeeded: \(c.where_())")
+            // the frame preference switched to the system's title bar and back
+            c.w.styleMask.remove(.fullSizeContentView); c.w.toolbar = nil; say(c, "system frame")
+            c.w.styleMask.insert(.fullSizeContentView); c.toolbar(.unified); say(c, "integrated again")
+        }
+        await c.done()
+    }
+}
+
 /// What a press in the toolbar's place does.
 @MainActor func events() async {
     let c = Case("presses in the toolbar's place")
@@ -338,6 +382,7 @@ Task { @MainActor in
     if wanted.contains("events") { await events() }
     if wanted.contains("looks") { await looks() }
     if wanted.contains("times") { await times() }
+    if wanted.contains("sizes") { await sizes() }
     if wanted.contains("fullscreen") { await fullscreen() }
     for bar in ["hiding", "staying"] where wanted.contains(bar) { await reveal(bar) }
     log("== done")

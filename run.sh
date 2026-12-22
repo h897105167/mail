@@ -10,8 +10,8 @@ app="$PWD/sdk26.2/Probe.app"; mkdir -p "$app/Contents/MacOS"
 vtool -set-build-version macos 14.0 26.2 -replace -output "$app/Contents/MacOS/Probe" probe
 printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.toolbar.reveal</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleName</key><string>Probe</string></dict></plist>' > "$app/Contents/Info.plist"
 codesign -f -s - "$app" 2>/dev/null
-ours() { # MENU_BAR
-  "$app/Contents/MacOS/Probe" out "$1" "$1" > "out/log-$1.txt" 2>&1 & local pid=$!
+ours() { # MENU_BAR PARTS
+  "$app/Contents/MacOS/Probe" out "$1" "$2" > "out/log-$1.txt" 2>&1 & local pid=$!
   for _ in $(seq 70); do kill -0 $pid 2>/dev/null || break; sleep 1; done
   kill $pid 2>/dev/null; cat "out/log-$1.txt"
 }
@@ -39,11 +39,11 @@ CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPo
 S
 swiftc -O -suppress-warnings pointer.swift -o pointer || exit 1
 defaults read -g AppleMenuBarVisibleInFullscreen 2>&1 | tail -1; defaults read com.apple.controlcenter AutoHideMenuBarOption 2>&1 | tail -1
-ours hiding
+ours hiding sizes,hiding
 native hiding
 defaults write -g AppleMenuBarVisibleInFullscreen -bool true
 defaults write -g _HIHideMenuBar -bool false
 defaults write com.apple.controlcenter AutoHideMenuBarOption -int 3
 killall cfprefsd ControlCenter Dock 2>/dev/null; sleep 4
-ours staying
+ours staying staying
 native staying
