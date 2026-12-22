@@ -24,7 +24,14 @@ final class Content: NSView {
     var clear: CGFloat = 0
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
-    override func draw(_ r: NSRect) { color.setFill(); NSRect(x: clear, y: 0, width: bounds.width - clear, height: bounds.height).fill() }
+    var row = false
+    override func draw(_ r: NSRect) {
+        color.setFill(); NSRect(x: clear, y: 0, width: bounds.width - clear, height: bounds.height).fill()
+        guard row else { return }
+        NSColor(white: 0.90, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: bounds.width, height: 52).fill()
+        for i in 0..<9 { ("Label \(i)" as NSString).draw(at: NSPoint(x: 12 + CGFloat(i) * 60, y: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.black]) }
+        for i in 0..<9 { ("Content \(i)" as NSString).draw(at: NSPoint(x: 12 + CGFloat(i) * 80, y: 70), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.black]) }
+    }
     func say(_ what: String, _ e: NSEvent) { log("    the content got \(what) (\(e.clickCount)) at \(Int(e.locationInWindow.x)),\(Int(bounds.height - e.locationInWindow.y)) from the top") }
     override func mouseDown(with e: NSEvent) { say("a press", e) }
     override func mouseDragged(with e: NSEvent) { say("a drag", e) }
@@ -188,6 +195,64 @@ final class Hides: NSObject, NSWindowDelegate {
     }
 }
 
+/// Full screen again: the menu bar hiding or staying, and the title bar that the pointer brings down.
+final class Hides2: NSObject, NSWindowDelegate {
+    var asked = 0
+    func window(_ w: NSWindow, willUseFullScreenPresentationOptions o: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions {
+        asked += 1
+        log("    proposed \(o.rawValue): menu bar hides itself \(o.contains(.autoHideMenuBar)), Dock hides itself \(o.contains(.autoHideDock))")
+        return o.contains(.autoHideMenuBar) ? o.union(.autoHideToolbar) : o
+    }
+}
+@MainActor func reveal(_ menuBar: String) async {
+    enum Way: String, CaseIterable { case none = "no-toolbar", hides = "option", hidesOpaque = "option-opaque-bar", keptDid = "taken-out", invisible = "made-invisible" }
+    let screen = NSScreen.screens[0].frame
+    let hides = Hides2()
+    for way in Way.allCases {
+        let c = Case("\(menuBar), \(way.rawValue)")
+        c.content.color = .white
+        c.content.row = true
+        let bar = NSToolbar(identifier: "\(menuBar)-\(way.rawValue)"); bar.displayMode = .iconOnly
+        if way != .none { c.w.toolbar = bar; c.w.toolbarStyle = .unified }
+        c.w.delegate = hides
+        let on = { (name: Notification.Name, act: @escaping @MainActor () -> Void) in
+            c.tokens.append(NotificationCenter.default.addObserver(forName: name, object: c.w, queue: nil) { _ in MainActor.assumeIsolated { act() } })
+        }
+        switch way {
+        case .keptDid:
+            on(NSWindow.willEnterFullScreenNotification) { c.w.toolbar = nil }
+            on(NSWindow.didExitFullScreenNotification) { c.w.toolbar = bar }
+        case .invisible:
+            on(NSWindow.willEnterFullScreenNotification) { bar.isVisible = false }
+            on(NSWindow.didExitFullScreenNotification) { bar.isVisible = true }
+        case .hidesOpaque:
+            on(NSWindow.willEnterFullScreenNotification) { c.w.titlebarAppearsTransparent = false }
+            on(NSWindow.willExitFullScreenNotification) { c.w.titlebarAppearsTransparent = true }
+        default: break
+        }
+        await c.show()
+        log("  before: \(c.where_())")
+        post(.mouseMoved, CGPoint(x: 400, y: 400))
+        c.w.toggleFullScreen(nil)
+        await pause(1500)
+        log("  in full screen: title bar \(c.w.frame.height - c.w.contentLayoutRect.height), toolbar \(c.w.toolbar.map { $0.isVisible ? "visible" : "hidden" } ?? "none"), window \(c.w.frame), content \(c.content.frame), safe area top \(c.content.safeAreaInsets.top)")
+        picture("\(menuBar)-\(way.rawValue)", 0, 0, Int(screen.width), 140)
+        post(.mouseMoved, CGPoint(x: 400, y: 2)); await pause(60); post(.mouseMoved, CGPoint(x: 402, y: 0)); await pause(1000)
+        picture("\(menuBar)-\(way.rawValue)-pointer-at-top", 0, 0, Int(screen.width), 140)
+        for y in [40, 60, 85] {
+            let p = CGPoint(x: 300, y: y)
+            post(.mouseMoved, p); await pause(120)
+            log("    a press \(y) px below the screen's top")
+            post(.leftMouseDown, p); await pause(30); post(.leftMouseUp, p); await pause(250)
+        }
+        post(.mouseMoved, CGPoint(x: 400, y: 400)); await pause(700)
+        c.w.toggleFullScreen(nil)
+        await pause(1500)
+        log("  after: \(c.where_()), toolbar \(c.w.toolbar.map { $0.isVisible ? "visible" : "hidden" } ?? "none")")
+        await c.done()
+    }
+}
+
 /// What a press in the toolbar's place does.
 @MainActor func events() async {
     let c = Case("presses in the toolbar's place")
@@ -274,6 +339,7 @@ Task { @MainActor in
     if wanted.contains("looks") { await looks() }
     if wanted.contains("times") { await times() }
     if wanted.contains("fullscreen") { await fullscreen() }
+    for bar in ["hiding", "staying"] where wanted.contains(bar) { await reveal(bar) }
     log("== done")
     exit(0)
 }
