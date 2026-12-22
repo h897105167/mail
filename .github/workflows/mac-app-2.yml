@@ -1,7 +1,7 @@
-name: Mac app photographs
+name: Mac app, the program
 on:
   push:
-    branches: [tmp/probe-mac-app]
+    branches: [tmp/probe-mac-app-2]
 permissions:
   contents: read
   actions: read
@@ -22,13 +22,7 @@ jobs:
           - part: program
             command: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
             file: flectar-mail
-          - part: look
-            command: >-
-              cargo rustc --locked --release --lib --crate-type cdylib
-              --no-default-features --features remote-content,gpu-renderer,look-apple
-              -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
-            file: libflectar_mail.dylib
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -49,17 +43,25 @@ jobs:
   package:
     name: Package and test
     needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: built-*
+          name: built-program
           path: built
-          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LOOK_RUN: "51062850588"
+        run: |
+          for try in $(seq 40); do
+            if gh run download "$LOOK_RUN" --repo "$GITHUB_REPOSITORY" --name built-look --dir built; then break; fi
+            sleep 60
+          done
+          ls -l built
       - run: |
           mkdir -p target/release target/macos
           for part in program look; do tar -C target/release -xf built/$part.tar; done
