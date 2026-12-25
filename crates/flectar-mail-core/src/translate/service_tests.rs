@@ -417,3 +417,270 @@ async fn a_text_over_deepls_limit_goes_out_in_parts() {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|it| it.body.len() <= 128 * 1024));
 }
+
+#[tokio::test]
+async fn google_gets_the_key_in_its_header_and_tags_as_html() {
+    let (origin, requests) = server(|_, request| {
+        let texts = request.json()["q"].as_array().unwrap().clone();
+        ok(json!({
+            "data": {
+                "translations": texts.iter().map(|text| json!({
+                    "detectedSourceLanguage": "de",
+                    "translatedText": text.as_str().unwrap().to_uppercase(),
+                })).collect::<Vec<_>>()
+            }
+        }))
+    })
+    .await;
+    let service = Service::Google {
+        key: "g-secret".into(),
+        base: origin,
+    };
+    assert!(service.keeps_tags());
+    let many: Vec<String> = (0..110).map(|n| format!("Satz <g1>{n}</g1>")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let out = service
+        .translate(&pieces(&many), "en", "English", "Rechnung")
+        .await
+        .unwrap();
+    assert_eq!(out.texts[109], "SATZ <G1>109</G1>");
+    assert_eq!(out.source.as_deref(), Some("de"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "100 texts a request at most");
+    let first = &requests[0];
+    assert_eq!(first.method, "POST");
+    assert_eq!(first.target, "/language/translate/v2");
+    assert_eq!(first.headers["x-goog-api-key"], "g-secret");
+    let body = first.json();
+    assert_eq!(body["q"].as_array().unwrap().len(), 100);
+    assert_eq!(body["target"], "en");
+    assert_eq!(body["format"], "html");
+}
+
+#[tokio::test]
+async fn google_errors_say_what_happened() {
+    for (status, body, error) in [
+        (
+            400,
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "details": [{"reason": "API_KEY_INVALID"}]
+                }
+            }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "Daily Limit Exceeded",
+                    "errors": [{"reason": "dailyLimitExceeded"}]
+                }
+            }),
+            TranslationError::QuotaUsed,
+        ),
+        (
+            403,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "User Rate Limit Exceeded",
+                    "errors": [{"reason": "userRateLimitExceeded"}]
+                }
+            }),
+            TranslationError::TooMany,
+        ),
+        (
+            403,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "Cloud Translation API has not been used in project"
+                }
+            }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            400,
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "Invalid Value"
+                }
+            }),
+            TranslationError::Service("Invalid Value".into()),
+        ),
+    ] {
+        let (origin, _) = server(move |_, _| (status, Vec::new(), body.to_string())).await;
+        let service = Service::Google {
+            key: "k".into(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), error);
+    }
+}
+
+#[tokio::test]
+async fn google_languages_come_from_the_v2_list_without_legacy_duplicates() {
+    let (origin, requests) = server(|_, request| {
+        assert_eq!(request.target, "/language/translate/v2/languages?target=en");
+        ok(json!({
+            "data": {
+                "languages": [
+                    { "language": "de", "name": "German" },
+                    { "language": "he", "name": "Hebrew" },
+                    { "language": "iw", "name": "Hebrew" },
+                    { "language": "zh", "name": "Chinese (Simplified)" },
+                    { "language": "zh-CN", "name": "Chinese (Simplified)" },
+                    { "language": "zh-TW", "name": "Chinese (Traditional)" },
+                ]
+            }
+        }))
+    })
+    .await;
+    let service = Service::Google {
+        key: "k".into(),
+        base: origin,
+    };
+    let targets = service.targets().await.unwrap();
+    let codes: Vec<&str> = targets.iter().map(|target| target.code.as_str()).collect();
+    assert_eq!(codes, ["de", "he", "zh-CN", "zh-TW"]);
+    assert_eq!(requests.lock().unwrap()[0].headers["x-goog-api-key"], "k");
+}
+
+#[tokio::test]
+async fn microsoft_gets_key_and_optional_region_and_tags_as_html() {
+    let (origin, requests) = server(|_, request| {
+        let items = request.json().as_array().unwrap().clone();
+        ok(Value::Array(
+            items
+                .iter()
+                .map(|item| {
+                    json!({
+                        "detectedLanguage": { "language": "de", "score": 1.0 },
+                        "translations": [{ "text": item["Text"].as_str().unwrap().to_uppercase(), "to": "en" }],
+                    })
+                })
+                .collect(),
+        ))
+    })
+    .await;
+    let service = Service::Microsoft {
+        key: "m-secret".into(),
+        region: "japanwest".into(),
+        base: origin.clone(),
+    };
+    assert!(service.keeps_tags());
+    let out = service
+        .translate(&pieces(&["Hallo <g1>Welt</g1>"]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO <G1>WELT</G1>"]);
+    assert_eq!(out.source.as_deref(), Some("de"));
+
+    let global = Service::Microsoft {
+        key: "m-global".into(),
+        region: String::new(),
+        base: origin,
+    };
+    let _ = global
+        .translate(&pieces(&["Hallo"]), "zh-Hans", "Simplified Chinese", "")
+        .await
+        .unwrap();
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(
+        requests[0].target,
+        "/translate?api-version=3.0&to=en&textType=html"
+    );
+    assert_eq!(requests[0].headers["ocp-apim-subscription-key"], "m-secret");
+    assert_eq!(
+        requests[0].headers["ocp-apim-subscription-region"],
+        "japanwest"
+    );
+    assert_eq!(
+        requests[1].target,
+        "/translate?api-version=3.0&to=zh-Hans&textType=html"
+    );
+    assert_eq!(requests[1].headers["ocp-apim-subscription-key"], "m-global");
+    assert!(!requests[1].headers.contains_key("ocp-apim-subscription-region"));
+}
+
+#[tokio::test]
+async fn microsoft_check_verifies_key_via_detect_and_fetches_languages() {
+    let (origin, requests) = server(|_, request| {
+        if request.target == "/detect?api-version=3.0" {
+            ok(json!([{ "language": "en", "score": 1.0, "isTranslationSupported": true }]))
+        } else if request.target == "/languages?api-version=3.0&scope=translation" {
+            ok(json!({
+                "translation": {
+                    "zh-Hans": { "name": "Chinese Simplified", "dir": "ltr" },
+                    "de": { "name": "German", "dir": "ltr" },
+                    "en": { "name": "English", "dir": "ltr" },
+                }
+            }))
+        } else {
+            (404, Vec::new(), "{}".to_owned())
+        }
+    })
+    .await;
+    let service = Service::Microsoft {
+        key: "m-key".into(),
+        region: "eastus".into(),
+        base: origin,
+    };
+    service.check().await.unwrap();
+    let targets = service.targets().await.unwrap();
+    let codes: Vec<&str> = targets.iter().map(|target| target.code.as_str()).collect();
+    assert_eq!(codes, ["de", "en", "zh-Hans"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].target, "/detect?api-version=3.0");
+    assert_eq!(requests[0].headers["ocp-apim-subscription-key"], "m-key");
+    assert_eq!(requests[0].headers["ocp-apim-subscription-region"], "eastus");
+}
+
+#[tokio::test]
+async fn microsoft_errors_say_what_happened() {
+    for (status, body, error) in [
+        (
+            401,
+            json!({ "error": { "code": 401001, "message": "The request is not authorized." } }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            json!({ "error": { "code": 403001, "message": "The subscription has exceeded its free quota." } }),
+            TranslationError::QuotaUsed,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400050, "message": "The input text is too long." } }),
+            TranslationError::TooLong,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400036, "message": "The target language is not valid." } }),
+            TranslationError::Service("The target language is not valid.".into()),
+        ),
+    ] {
+        let (origin, _) = server(move |_, _| (status, Vec::new(), body.to_string())).await;
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), error);
+    }
+}
